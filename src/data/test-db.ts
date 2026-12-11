@@ -4,17 +4,26 @@ import { createDb } from './db';
 import type { Db, Queries } from './db';
 import { migrate } from './schema';
 
+// better-sqlite3 errors may come from the realm of another test file, where `toThrow` does not accept them.
+const withOwnErrors = <T>(query: () => T): T => {
+  try {
+    return query();
+  } catch (error) {
+    throw new Error((error as { message: string }).message);
+  }
+};
+
 /** In-memory database without any tables. Async calls really yield, so interleaving can be tested. */
 export const openEmptyTestDb = (): Db => {
   const sqlite = new Database(':memory:');
   const queries: Queries = {
     run: async (sql, params = []) => {
       await Promise.resolve();
-      sqlite.prepare(sql).run(...params);
+      withOwnErrors(() => sqlite.prepare(sql).run(...params));
     },
     all: async <T>(sql: string, params: (string | number | null)[] = []) => {
       await Promise.resolve();
-      return sqlite.prepare(sql).all(...params) as T[];
+      return withOwnErrors(() => sqlite.prepare(sql).all(...params) as T[]);
     },
   };
   return createDb({
