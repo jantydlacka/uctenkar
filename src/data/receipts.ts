@@ -272,19 +272,22 @@ export const saveTranscript = (db: Db, id: string, t: Transcript, v: ValidateRes
     return status;
   });
 
-/** Only what was found and skipped changes; a transcript that cannot be read is left as it is. */
+/**
+ * Only what was found and skipped changes. A transcript that cannot be read or checked is left as it is:
+ * this runs while the database opens, so it must not fail.
+ */
 export const revalidateStored = async (db: Db, today: string): Promise<void> => {
   const rows = await db.all<{ id: string; transcript: string }>(
     'SELECT id, transcript FROM receipt WHERE transcript IS NOT NULL',
   );
   for (const { id, transcript } of rows) {
-    let parsed: Transcript;
+    let result: ValidateResult;
     try {
-      parsed = JSON.parse(transcript) as Transcript;
+      result = validate(JSON.parse(transcript) as Transcript, today);
     } catch {
       continue;
     }
-    await db.run('UPDATE receipt SET findings = ? WHERE id = ?', [JSON.stringify(validate(parsed, today)), id]);
+    await db.run('UPDATE receipt SET findings = ? WHERE id = ?', [JSON.stringify(result), id]);
   }
 };
 

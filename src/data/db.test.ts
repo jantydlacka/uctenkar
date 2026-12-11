@@ -121,16 +121,19 @@ describe('migrate', () => {
       `INSERT INTO receipt (id, status, attempts, taken_at, total_halere, transcript, findings, error)
        VALUES ('a', 'review', 2, '2026-03-14T10:00:00', 3000, ?, ?, 'Přepis byl přerušen.'),
          ('broken', 'done', 0, '2026-03-14T10:00:00', 100, '{', ?, NULL),
+         ('odd', 'done', 0, '2026-03-14T10:00:00', 100, '{}', ?, NULL),
          ('waiting', 'pending', 0, '2026-03-14T10:00:00', NULL, NULL, NULL, NULL)`,
-      [JSON.stringify(transcript), JSON.stringify(before), JSON.stringify(before)],
+      [JSON.stringify(transcript), JSON.stringify(before), JSON.stringify(before), JSON.stringify(before)],
     );
     const rest = 'id, status, attempts, taken_at, total_halere, transcript, error';
     const kept = await db.all(`SELECT ${rest} FROM receipt ORDER BY id`);
     await migrate(db, TODAY);
+    expect(await version(db)).toBe(SCHEMA_VERSION);
     expect(await db.all(`SELECT ${rest} FROM receipt ORDER BY id`)).toEqual(kept);
     expect(await db.all('SELECT id, findings FROM receipt ORDER BY id')).toEqual([
       { id: 'a', findings: JSON.stringify({ findings: [], skipped: ['dph_radek'] }) },
       { id: 'broken', findings: JSON.stringify(before) },
+      { id: 'odd', findings: JSON.stringify(before) },
       { id: 'waiting', findings: null },
     ]);
   });
