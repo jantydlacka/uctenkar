@@ -34,7 +34,7 @@ const isSamePurchase = (a: DuplicateKeys, b: DuplicateKeys): boolean => {
 
 /**
  * Maps each duplicate to its original. `receipts` go from the first one inserted.
- * Countable ones come first, so that a misread copy never takes a good one out of the total.
+ * The best read ones come first: a misread copy never takes a good one out of the total or its month.
  */
 export const findDuplicates = (receipts: DuplicateKeys[]): Map<string, string> => {
   const inserted = receipts.map((receipt, order) => ({ ...receipt, order }));
@@ -50,7 +50,8 @@ export const findDuplicates = (receipts: DuplicateKeys[]): Map<string, string> =
     )?.original;
 
   const ordered = [
-    ...inserted.filter((receipt) => receipt.countable),
+    ...inserted.filter((receipt) => receipt.countable && receipt.date !== null),
+    ...inserted.filter((receipt) => receipt.countable && receipt.date === null),
     ...inserted.filter((receipt) => !receipt.countable),
   ];
   for (const receipt of ordered) {

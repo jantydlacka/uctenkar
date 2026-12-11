@@ -334,6 +334,23 @@ describe('months', () => {
     expect(await overview()).toMatchObject({ total: 3000, duplicates: 1 });
   });
 
+  it('a retake with the right date moves the purchase to its own month', async () => {
+    const photographed = '2026-03-01T09:00:00';
+    await addSaved('misread', { datum: '2062-02-28' }, photographed);
+    await addSaved('retake', { datum: '2026-02-28' }, photographed);
+    expect((await overview('2026-02')).total).toBe(3000);
+    expect((await overview('2026-03')).total).toBe(0);
+    expect((await receipt('misread')).duplicateOf).toBe('retake');
+  });
+
+  it('an undated receipt does not take one of two purchases out of the total', async () => {
+    await addSaved('a', { datum: '2026-03-01', cas: null });
+    await addSaved('b', { datum: null, cas: null });
+    await addSaved('c', { datum: '2026-03-08', cas: null });
+    expect(await overview()).toMatchObject({ total: 6000, duplicates: 1 });
+    expect((await receipt('b')).duplicateOf).toBe('a');
+  });
+
   it('receipts go from the newest', async () => {
     await addSaved('a', { ...other(1), datum: '2026-03-01' });
     await addSaved('b', { ...other(2), datum: '2026-03-05' });

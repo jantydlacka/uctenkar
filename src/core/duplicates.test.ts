@@ -51,18 +51,18 @@ describe('findDuplicates', () => {
     expect(find(older, newer)).toEqual({});
   });
 
-  describe.each<[string, Partial<DuplicateKeys>, Partial<DuplicateKeys>]>([
-    ['the older one', { date: null }, {}],
-    ['the newer one', {}, { date: null }],
-    ['both', { date: null }, { date: null }],
-  ])('without a date on %s', (_name, older, newer) => {
+  describe.each<[string, Partial<DuplicateKeys>, Partial<DuplicateKeys>, Record<string, string>]>([
+    ['the older one', { date: null }, {}, { a: 'b' }],
+    ['the newer one', {}, { date: null }, { b: 'a' }],
+    ['both', { date: null }, { date: null }, { b: 'a' }],
+  ])('without a date on %s', (_name, older, newer, duplicate) => {
     it('the same number and total are a duplicate', () => {
-      expect(find(older, newer)).toEqual({ b: 'a' });
+      expect(find(older, newer)).toEqual(duplicate);
     });
 
     it.each(['companyId', 'store', 'cashDesk', 'time'] as const)('a missing %s does not matter', (key) => {
-      expect(find({ ...older, [key]: null }, newer)).toEqual({ b: 'a' });
-      expect(find(older, { ...newer, [key]: null })).toEqual({ b: 'a' });
+      expect(find({ ...older, [key]: null }, newer)).toEqual(duplicate);
+      expect(find(older, { ...newer, [key]: null })).toEqual(duplicate);
     });
 
     it.each([
@@ -82,6 +82,17 @@ describe('findDuplicates', () => {
       expect(find({ ...older, document: null }, { ...newer, document: null })).toEqual({});
       expect(find({ ...older, totalHalere: null }, { ...newer, totalHalere: null })).toEqual({});
     });
+  });
+
+  it('one without a date does not join purchases from different days', () => {
+    const [first, second] = [{ ...noTime, date: '2026-03-01' }, { ...noTime, date: '2026-03-08' }];
+    const undated = { ...noTime, date: null };
+    expect(find(first, undated, second)).toEqual({ b: 'a' });
+    expect(find(undated, first, second)).toEqual({ a: 'b' });
+  });
+
+  it('a dated one outside the total is a duplicate of a later countable one without a date', () => {
+    expect(find({ countable: false }, { date: null })).toEqual({ a: 'b' });
   });
 
   it('copies all point to the first one', () => {
