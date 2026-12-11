@@ -59,6 +59,9 @@ const fail = (message: string): never => {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const isBlank = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+
 // Reads fields leniently: an odd value becomes null (or a safe default) and a message is recorded.
 const createReader = (issues: string[]) => {
   const note = (where: string, what: string) => issues.push(`${where}: ${what}`);
@@ -94,6 +97,13 @@ const createReader = (issues: string[]) => {
     return trimmed === '' ? null : trimmed;
   };
 
+  const flag = (value: unknown, where: string): boolean | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value === 'boolean') return value;
+    note(where, 'očekáván údaj ano/ne.');
+    return null;
+  };
+
   // A JSON number is taken as its literal digits; it never becomes a float amount.
   const amount = (value: unknown, where: string): string | null => {
     if (typeof value === 'number') {
@@ -124,7 +134,7 @@ const createReader = (issues: string[]) => {
       ? String(value)
       : text(value, where);
 
-  return { note, object, list, objects, text, amount, rate, requiredRate, ean };
+  return { note, object, list, objects, text, flag, amount, rate, requiredRate, ean };
 };
 
 const readItem = (
@@ -135,13 +145,11 @@ const readItem = (
 ): TranscriptItem => {
   const where = `Položka ${index + 1}`;
   const nazev = read.text(item.nazev, `${where}, název`);
-  if (nazev === null && (item.nazev === undefined || item.nazev === null || typeof item.nazev === 'string')) {
-    read.note(where, 'chybí název.');
-  }
+  if (nazev === null && isBlank(item.nazev)) read.note(where, 'chybí název.');
 
   const rawType = read.text(item.typ, `${where}, typ`)?.toLowerCase() ?? null;
   const typ = ITEM_TYPES.includes(rawType ?? '') ? (rawType as ItemType) : 'zbozi';
-  if (rawType === null ? item.typ === undefined || item.typ === null : typ !== rawType) {
+  if (rawType === null ? isBlank(item.typ) : typ !== rawType) {
     read.note(where, rawType === null ? 'chybí typ, bráno jako zboží.' : `neznámý typ „${rawType}“, bráno jako zboží.`);
   }
 
@@ -190,10 +198,7 @@ const readTranscript = (json: unknown): Transcript | { notReceipt: true } => {
     readItem(item, index, usedNumbers, read),
   );
 
-  const payer = json.platce_dph;
-  if (payer !== undefined && payer !== null && typeof payer !== 'boolean') {
-    read.note('Plátce DPH', 'očekáván údaj ano/ne.');
-  }
+  read.flag(json.je_uctenka, 'Je to účtenka');
 
   return {
     mena: read.text(json.mena, 'Měna'),
@@ -209,7 +214,7 @@ const readTranscript = (json: unknown): Transcript | { notReceipt: true } => {
     celkem: read.amount(json.celkem, 'Celkem'),
     zaokrouhleni: read.amount(json.zaokrouhleni, 'Zaokrouhlení'),
     k_uhrade: read.amount(json.k_uhrade, 'K úhradě'),
-    platce_dph: typeof payer === 'boolean' ? payer : null,
+    platce_dph: read.flag(json.platce_dph, 'Plátce DPH'),
     polozky: items,
     slevy_dokladu: read.objects(json.slevy_dokladu, 'Slevy dokladu').map((discount) => ({
       nazev: read.text(discount.nazev, 'Sleva dokladu'),

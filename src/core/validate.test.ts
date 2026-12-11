@@ -38,6 +38,26 @@ describe('validate: sums', () => {
   });
 });
 
+describe('validate: nothing to count', () => {
+  const errorsOf = (t: Transcript) =>
+    validate(t, TODAY).findings.filter((f) => f.severity === 'error').map((f) => f.check);
+
+  it('no items is an error', () => {
+    expect(errorsOf(makeReceipt({ polozky: [] }))).toContain('chybi_polozky');
+  });
+
+  it.each(['0', '0.00', '-0,00'])('a total of %s is an error even when everything adds up', (zero) => {
+    const t = makeReceipt({
+      celkem: zero,
+      k_uhrade: '0',
+      platby: [],
+      polozky: [makeItem({ slevy: [{ nazev: 'FREE', castka: '-30.00' }] })],
+      dph_rekapitulace: null,
+    });
+    expect(errorsOf(t)).toEqual(['nulove_celkem']);
+  });
+});
+
 describe('validate: payment', () => {
   it('rounding must lead from the total to the amount due', () => {
     expect(checksOf(makeReceipt({ zaokrouhleni: '0.10' }))).toContain('zaokrouhleni');

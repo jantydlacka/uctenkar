@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["jest", "node"] },
-  "include": ["src/core/golden.test.ts"],
+  "include": ["src/core/golden.test.ts", "src/data/*.test.ts"],
   "exclude": ["node_modules", "android", "dist"]
 }

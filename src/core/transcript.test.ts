@@ -165,6 +165,8 @@ describe('fromModel: one odd field does not discard the receipt', () => {
   it.each([
     ['an unknown type', { typ: 'dar' }],
     ['a missing type', { typ: undefined }],
+    ['an empty type', { typ: '' }],
+    ['a blank type', { typ: '  ' }],
     ['a type that is a number', { typ: 5 }],
   ])('%s becomes zbozi with a message', (_name, patch) => {
     const t = asTranscript(fromModel(modelReceipt({ polozky: [modelItem(patch)] })));
@@ -174,6 +176,8 @@ describe('fromModel: one odd field does not discard the receipt', () => {
 
   it.each([
     ['a fractional rate', 12.5],
+    ['a negative rate', -12],
+    ['a negative rate given as text', '-12'],
     ['a rate that is a word', 'dvanact'],
     ['a rate that is an object', {}],
   ])('%s becomes null with a message', (_name, rate) => {
@@ -218,6 +222,10 @@ describe('fromModel: one odd field does not discard the receipt', () => {
     const t = asTranscript(fromModel(modelReceipt({ platce_dph: 'ano' })));
     expect(t.platce_dph).toBeNull();
     expect(t.necitelne_udaje).toHaveLength(1);
+  });
+
+  it.each(['ano', 'false', 0, {}])('je_uctenka given as %j keeps the receipt, with a message', (value) => {
+    expect(issuesOf({ je_uctenka: value })).toHaveLength(1);
   });
 
   it('a missing platce_dph is null without a message', () => {

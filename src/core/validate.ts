@@ -1,4 +1,4 @@
-import { formatScaled, parseDecimal } from './money';
+import { formatScaled, parseDecimal, toHalere } from './money';
 import type { Transcript, TranscriptItem } from './transcript';
 
 // Never check `dph == zaklad × sazba`: the till rounds VAT per item, so printed VAT
@@ -10,6 +10,10 @@ export type ValidateResult = { findings: Finding[]; skipped: string[] };
 const OLDEST_DATE = '2015-01-01';
 const CZECH_CURRENCIES = ['czk', 'kč', 'kc'];
 const VAT_CHECKS = ['dph_po_sazbach', 'dph_radek', 'dph_sazba_chybi'];
+
+/** A receipt without a printed currency is taken as Czech. */
+export const isCzechCurrency = (currency: string | null): boolean =>
+  currency === null || CZECH_CURRENCIES.includes(currency.trim().toLowerCase());
 
 // bigint = value scaled by 10^4, null = not on the receipt, undefined = unreadable text.
 type Amount = bigint | null | undefined;
@@ -52,7 +56,7 @@ const sum = (amounts: Amount[]): bigint | undefined => {
   return result;
 };
 
-const isDate = (text: string): boolean => {
+export const isDate = (text: string): boolean => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (!match) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -117,7 +121,9 @@ const parse = (t: Transcript, report: Report): Parsed => {
 };
 
 const checkTotal = ({ total, items, receiptDiscounts }: Parsed, report: Report) => {
+  if (items.length === 0) report.add('chybi_polozky', 'Na účtence nejsou žádné položky.');
   if (total === null) report.add('chybi_celkem', 'Na účtence chybí celková částka.');
+  if (total != null && toHalere(total) === 0) report.add('nulove_celkem', 'Celková částka je nula.');
   const itemsSum = sum([...items.map(lineNet), ...receiptDiscounts]);
   if (total === null || total === undefined || itemsSum === undefined) {
     report.skip('soucet_polozek');
@@ -280,7 +286,7 @@ export const validate = (t: Transcript, today: string): ValidateResult => {
   t.necitelne_udaje.forEach((text) => report.add('necitelny_udaj', text));
   const parsed = parse(t, report);
 
-  if (t.mena !== null && !CZECH_CURRENCIES.includes(t.mena.trim().toLowerCase())) {
+  if (!isCzechCurrency(t.mena)) {
     report.add('cizi_mena', `Účtenka je v měně ${t.mena}, aplikace počítá jen v korunách.`);
   }
   checkTotal(parsed, report);
