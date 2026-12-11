@@ -97,7 +97,7 @@ export const claimNext = (db: Db, skipIds: string[]): Promise<{ id: string; file
     return claimed ? { id: claimed.id, files: await photoFiles(inside, claimed.id) } : null;
   });
 
-const recordFailure = async (inside: Db, id: string, message: string, kind: FailureKind): Promise<void> => {
+const recordFailure = async (inside: Db, id: string, message: string, kind: FailureKind): Promise<Status> => {
   const [receipt] = await inside.all<{ attempts: number; previousStatus: Status | null }>(
     `SELECT attempts, previous_status AS previousStatus FROM receipt
      WHERE id = ? AND status = 'processing'`,
@@ -111,9 +111,10 @@ const recordFailure = async (inside: Db, id: string, message: string, kind: Fail
      WHERE id = ?`,
     [status, attempts, message, status, id],
   );
+  return status;
 };
 
-export const saveFailure = (db: Db, id: string, message: string, kind: FailureKind): Promise<void> =>
+export const saveFailure = (db: Db, id: string, message: string, kind: FailureKind): Promise<Status> =>
   db.tx((inside) => recordFailure(inside, id, message, kind));
 
 /** For the start of the app. An interruption counts as an attempt, so a crash cannot repeat a paid call forever. */

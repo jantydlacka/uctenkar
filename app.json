@@ -18,6 +18,7 @@
       "predictiveBackGestureEnabled": false,
       "permissions": ["CAMERA"],
       "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.VIBRATE",
         "android.permission.READ_EXTERNAL_STORAGE",

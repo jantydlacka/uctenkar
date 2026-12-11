@@ -1,6 +1,7 @@
 import { openDatabaseAsync } from 'expo-sqlite';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import { once } from '../core/once';
 import { createDb } from './db';
 import type { Db, Queries } from './db';
 import { migrate } from './schema';
@@ -30,13 +31,5 @@ const open = async (): Promise<Db> => {
   return db;
 };
 
-let opened: Promise<Db> | undefined;
-
 /** Always the same database: only one `Db` may queue the operations. */
-export const openDb = (): Promise<Db> => {
-  opened ??= open().catch((error) => {
-    opened = undefined;
-    throw error;
-  });
-  return opened;
-};
+export const openDb = once(open);

@@ -555,7 +555,7 @@ describe('failures and retries', () => {
 
   it.each(['offline', 'stop'] as const)('%s goes back to pending without counting', async (kind) => {
     await addProcessing('a');
-    await saveFailure(db, 'a', 'message', kind);
+    expect(await saveFailure(db, 'a', 'message', kind)).toBe('pending');
     expect((await receipt('a')).status).toBe('pending');
     expect(await attempts('a')).toBe(0);
   });
