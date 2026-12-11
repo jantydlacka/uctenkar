@@ -104,7 +104,7 @@ const TransferSection = () => {
   return (
     <Section title="Záloha a přenos">
       <Text style={styles.muted}>
-        Záloha obsahuje účtenky a jejich fotky, ne API klíč. Import přidá jen účtenky, které v aplikaci ještě nejsou.
+        Záloha obsahuje účtenky a jejich fotky. Rozfocené účtenky ani API klíč v ní nejsou. Import přidá jen účtenky, které v aplikaci ještě nejsou.
       </Text>
       <Button title="Exportovat" disabled={locked} onPress={() => void exportBackup()} />
       <Button title="Importovat" disabled={locked} onPress={() => void chooseBackup()} />

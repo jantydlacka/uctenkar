@@ -166,7 +166,7 @@ const DraftBar = ({ draft, occupied }: { draft: Draft } & Occupied) => {
       </Text>
       <Button title="Hotovo" kind="primary" large disabled={occupied} onPress={() => void finishDraft(draft.id)} />
       <View style={styles.buttons}>
-        <Button title="Další část" disabled={occupied} onPress={() => void takePhoto(draft.id)} />
+        <Button title="Pokračovat (další část)" disabled={occupied} onPress={() => void takePhoto(draft.id)} />
         <Button title="Smazat" kind="danger" disabled={occupied} onPress={confirmRemoval} />
       </View>
     </>

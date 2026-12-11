@@ -373,18 +373,18 @@ describe('month', () => {
     expect(texts()).not.toContain('Rozfocená účtenka');
     expect(titles()).toEqual([
       ['Hotovo', false],
-      ['Další část', false],
+      ['Pokračovat (další část)', false],
       ['Smazat', false],
     ]);
     await addPhoto(db, 'new', 'new-2.jpg');
     await act(() => session.wake());
     app.takePhoto.mockReturnValueOnce(new Promise(() => undefined));
-    await press('Další část');
+    await press('Pokračovat (další část)');
     expect(app.takePhoto).toHaveBeenLastCalledWith('new');
     expect(texts()).toContain('Vyfoceno: 2 fotky. Je na nich celá účtenka?');
     expect(titles()).toEqual([
       ['Hotovo', true],
-      ['Další část', true],
+      ['Pokračovat (další část)', true],
       ['Smazat', true],
     ]);
   });
@@ -694,6 +694,11 @@ describe('settings', () => {
     await session.wake();
     await show(<SettingsScreen />);
     expect(texts()).toContain('Data v telefonu nejde načíst.');
+  });
+
+  it('says what the backup leaves out', async () => {
+    await show(<SettingsScreen />);
+    expect(texts()).toContain('Záloha obsahuje účtenky a jejich fotky. Rozfocené účtenky ani API klíč v ní nejsou.');
   });
 
   it('has the key, then export and import', async () => {
