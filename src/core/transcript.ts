@@ -56,7 +56,7 @@ const fail = (message: string): never => {
   throw new InvalidAnswer(message);
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isBlank = (value: unknown): boolean =>
@@ -222,7 +222,7 @@ const readTranscript = (json: unknown): Transcript | { notReceipt: true } => {
       dph_sazba: read.rate(discount.dph_sazba, 'Sleva dokladu'),
     })),
     platby: read.objects(json.platby, 'Platby').map((payment) => ({
-      typ: read.text(payment.typ, 'Platba, typ'),
+      typ: read.text(payment.typ, 'Platba, typ')?.toLowerCase() ?? null,
       castka: read.amount(payment.castka, 'Platba'),
       vraceno: read.amount(payment.vraceno, 'Platba, vráceno'),
     })),
