@@ -43,6 +43,10 @@ jest.mock('react-native-safe-area-context', () =>
   jest.requireActual('react-native-safe-area-context/jest/mock').default,
 );
 
+// The first render loads and instruments much of React Native; under a cold, parallel coverage run that alone
+// took over the default 5 s, and the test left running then broke the ones after it.
+jest.setTimeout(60_000);
+
 declare const global: { IS_REACT_ACT_ENVIRONMENT: boolean };
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
