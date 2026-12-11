@@ -12,10 +12,10 @@ jest.mock('expo-router', () => {
 declare const global: { IS_REACT_ACT_ENVIRONMENT: boolean };
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
-type Loaded = { data?: string; failed: boolean; reload: () => void };
+type Loaded = { data?: string; failed: boolean; settling: boolean; reload: () => void };
 
 const setUp = () => {
-  let state = { revision: 0 };
+  let state = { revision: 0, actionRevision: 0 };
   let listener = () => undefined as void;
   const session = {
     getState: () => state,
@@ -41,10 +41,15 @@ const setUp = () => {
   });
   const changeData = () =>
     act(() => {
-      state = { revision: state.revision + 1 };
+      state = { ...state, revision: state.revision + 1 };
       listener();
     });
-  return { seen, load, pending, changeData, unmount: () => act(() => renderer?.unmount()) };
+  const endAction = () =>
+    act(() => {
+      state = { revision: state.revision + 1, actionRevision: state.revision + 1 };
+      listener();
+    });
+  return { seen, load, pending, changeData, endAction, unmount: () => act(() => renderer?.unmount()) };
 };
 
 describe('useLoaded', () => {
@@ -66,6 +71,21 @@ describe('useLoaded', () => {
     act(() => seen.current?.reload());
     await act(async () => pending[2].resolve('second'));
     expect(seen.current).toMatchObject({ data: 'second', failed: false });
+  });
+
+  it('after an action is settling until the next load ends, also with a failure', async () => {
+    const { seen, pending, changeData, endAction } = setUp();
+    expect(seen.current?.settling).toBe(true);
+    await act(async () => pending[0].resolve('first'));
+    expect(seen.current?.settling).toBe(false);
+    changeData();
+    expect(seen.current?.settling).toBe(false);
+    endAction();
+    expect(seen.current?.settling).toBe(true);
+    await act(async () => pending[1].resolve('stopped'));
+    expect(seen.current?.settling).toBe(true);
+    await act(async () => pending[2].reject(new Error('x')));
+    expect(seen.current).toMatchObject({ data: 'first', failed: true, settling: false });
   });
 
   it('sets nothing after it is gone', async () => {

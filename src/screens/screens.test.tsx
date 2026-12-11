@@ -3,12 +3,17 @@ import { Alert, Image, TextInput } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestRenderer } from 'react-test-renderer';
 
+import NotFound from '../app/+not-found';
 import RootLayout from '../app/_layout';
 import { makeItem, makeReceipt } from '../core/testReceipt';
-import type { Db } from '../data/db';
+import type { Db, SqlValue } from '../data/db';
 import { addPhoto, claimNext, createDraft, deleteReceipt, finishDraft, saveFailure, saveTranscript } from '../data/receipts';
+import { NewerDataError } from '../data/schema';
 import { openTestDb } from '../data/test-db';
+import type { Photographed } from '../queue/camera';
+import type { WakeReport } from '../queue/wake';
 import { DetailScreen } from './DetailScreen';
+import { ErrorBoundary } from './ErrorBoundary';
 import { SessionContext } from './hooks';
 import { MonthScreen } from './MonthScreen';
 import { PhotoScreen } from './PhotoScreen';
@@ -28,6 +33,7 @@ jest.mock('expo-router', () => {
     useLocalSearchParams: () => mockParams,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
     Stack: Object.assign(() => createElement(Text, null, 'the app'), { Screen: () => null }),
+    Redirect: ({ href }: { href: string }) => createElement(Text, null, `redirect to ${href}`),
   };
 });
 jest.mock('./expo-session', () => ({ openSession: () => mockOpenSession() }));
@@ -41,14 +47,14 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 let db: Db;
 let session: Session;
 const app = {
-  wake: jest.fn<Promise<string | null>, []>(),
-  takePhoto: jest.fn<Promise<string | null>, [string | null]>(),
+  wake: jest.fn<Promise<WakeReport>, []>(),
+  takePhoto: jest.fn<Promise<Photographed | null>, [string | null]>(),
   deletePhoto: jest.fn(async () => undefined),
 };
 const keys = {
   load: jest.fn<Promise<string | null>, []>(),
   save: jest.fn(async () => undefined),
-  remove: async () => undefined,
+  remove: jest.fn(async () => undefined),
   check: jest.fn<Promise<'ok' | 'invalid' | 'offline'>, []>(),
 };
 
@@ -62,7 +68,7 @@ let rendered: ReactTestRenderer;
 beforeEach(async () => {
   jest.clearAllMocks();
   db = await openTestDb();
-  app.wake.mockResolvedValue(null);
+  app.wake.mockResolvedValue({ message: null, unsaved: null });
   app.takePhoto.mockResolvedValue(null);
   keys.load.mockResolvedValue('key');
   keys.check.mockResolvedValue('ok');
@@ -110,6 +116,31 @@ const press = async (title: string) => {
 
 const TAKEN = '2026-03-20T12:00:00';
 
+const alertButton = (alert: jest.SpyInstance, text: string) =>
+  (alert.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[] | undefined)?.find(
+    (choice) => choice.text === text,
+  );
+
+const choose = async (alert: jest.SpyInstance, text: string) => {
+  await act(async () => alertButton(alert, text)?.onPress?.());
+  await settle();
+};
+
+/** From now on, loading data hangs or fails once; changes still work. */
+const breakLoading = (how: 'hang' | 'failOnce') => {
+  const all = db.all;
+  let failed = false;
+  return jest.spyOn(db, 'all').mockImplementation(((sql: string, params?: SqlValue[]) => {
+    if (sql.includes('RETURNING')) return all(sql, params);
+    if (how === 'hang') return new Promise(() => undefined);
+    if (failed) return all(sql, params);
+    failed = true;
+    return Promise.reject(new Error('x'));
+  }) as Db['all']);
+};
+
+const titles = () => buttons().map(({ props }) => [props.title, props.disabled]);
+
 const addDraft = async (id: string, takenAt = TAKEN) => {
   await createDraft(db, id, takenAt);
   await addPhoto(db, id, `${id}.jpg`);
@@ -140,6 +171,25 @@ describe('root', () => {
     mockOpenSession.mockResolvedValueOnce(session);
     await press('Zkusit znovu');
     expect(texts()).toBe('the app');
+  });
+
+  it('says that the data are from a newer version', async () => {
+    mockOpenSession.mockRejectedValueOnce(new NewerDataError());
+    await root();
+    expect(texts()).toContain('Data jsou z novější verze aplikace. Aktualizujte aplikaci.');
+  });
+
+  it('says in Czech that something went wrong and tries again', async () => {
+    const retry = jest.fn(async () => undefined);
+    await show(<ErrorBoundary error={new Error('x')} retry={retry} />);
+    expect(texts()).toContain('V aplikaci se něco pokazilo.');
+    await press('Zkusit znovu');
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends an unknown address home', async () => {
+    await show(<NotFound />);
+    expect(texts()).toBe('redirect to /');
   });
 });
 
@@ -177,6 +227,53 @@ describe('month', () => {
     expect(texts()).toContain('Duben 2026');
   });
 
+  it('goes to the next month and opens a receipt', async () => {
+    await addTranscribed('a');
+    await show(<MonthScreen />);
+    const back = rendered.root.findByProps({ label: 'Předchozí měsíc' });
+    await act(async () => back.props.onShow(back.props.month));
+    await settle();
+    const row = rendered.root.find((node) => node.props.accessibilityRole === 'button' && node.props.android_ripple);
+    await act(async () => row.props.onPress());
+    expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/receipt/[id]', params: { id: 'a' } });
+    const [next] = rendered.root.findAll(
+      (node) => node.props.accessibilityLabel === 'Další měsíc' && typeof node.props.onPress === 'function',
+    );
+    await act(async () => next.props.onPress());
+    await settle();
+    expect(texts()).toContain('Duben 2026');
+  });
+
+  it('shows discounts on receipts, what is not in a category, and bars by the amount', async () => {
+    await addTranscribed('a', {
+      datum: '2026-04-05',
+      celkem: '25.00',
+      k_uhrade: '25.00',
+      polozky: [
+        makeItem({ cena: '20.00' }),
+        makeItem({ nazev: 'SAMPLE MILK', cena: '5.00', kategorie: 'potraviny/mlecne' }),
+        makeItem({ nazev: 'SAMPLE ROLL', cena: null }),
+      ],
+      slevy_dokladu: [{ nazev: null, castka: '-5.00' }],
+    });
+    await show(<MonthScreen />);
+    expect(texts()).toContain('Slevy na doklad\n−5,00 Kč');
+    expect(texts()).toContain('Nerozděleno\n5,00 Kč');
+    const widths = rendered.root
+      .findAll((node) => (node.type as unknown) === 'View' && typeof [node.props.style].flat()[1]?.width === 'string')
+      .map((node) => [node.props.style].flat()[1].width);
+    expect(widths).toEqual(['100%', '25%']);
+  });
+
+  it('shows why a receipt is not transcribed', async () => {
+    await addDraft('a', '2026-04-05T10:00:00');
+    await finishDraft(db, 'a');
+    await claimNext(db, []);
+    await saveFailure(db, 'a', 'Spojení se přerušilo.', 'retry');
+    await show(<MonthScreen />);
+    expect(texts()).toContain('Spojení se přerušilo.');
+  });
+
   it('has no working button while the camera is open', async () => {
     await addDraft('a');
     app.takePhoto.mockReturnValue(new Promise(() => undefined));
@@ -188,6 +285,13 @@ describe('month', () => {
       ['Smazat', true],
       ['Vyfotit', true],
     ]);
+  });
+
+  it('asks for a key that cannot be read', async () => {
+    keys.load.mockRejectedValue(new Error('locked'));
+    session.start();
+    await show(<MonthScreen />);
+    expect(texts()).toContain('Uložený API klíč nejde přečíst. Vložte ho prosím znovu.');
   });
 
   it('asks for the key', async () => {
@@ -213,15 +317,92 @@ describe('month', () => {
     expect(app.wake).toHaveBeenCalledTimes(2);
   });
 
-  it('after a photo offers to finish or to go on', async () => {
+  it('deletes a draft only after a confirmation', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await addDraft('a');
+    await show(<MonthScreen />);
+    await press('Smazat');
+    expect(texts()).toContain('Rozfocená účtenka');
+    await choose(alert, 'Smazat');
+    expect(texts()).not.toContain('Rozfocená účtenka');
+    alert.mockRestore();
+  });
+
+  it('keeps the buttons of the old data waiting until the data after an action are there', async () => {
+    await addDraft('a');
+    await show(<MonthScreen />);
+    const all = breakLoading('hang');
+    await press('Hotovo');
+    expect(titles()).toContainEqual(['Hotovo', true]);
+    all.mockRestore();
+    await act(() => session.wake());
+    await settle();
+    expect(button('Hotovo')).toBeUndefined();
+    expect(texts()).not.toContain('S účtenkou to teď nejde udělat.');
+  });
+
+  it('that cannot be loaded again keeps what it has, with the message and a way to try again', async () => {
+    await addDraft('a');
+    await show(<MonthScreen />);
+    breakLoading('failOnce');
+    await press('Hotovo');
+    expect(texts()).toContain('Přehled se nepodařilo načíst.');
+    expect(texts()).toContain('Rozfocená účtenka');
+    expect(titles()).toContainEqual(['Vyfotit', false]);
+    expect(titles()).toContainEqual(['Hotovo', false]);
+    await press('Zkusit znovu');
+    expect(texts()).not.toContain('Přehled se nepodařilo načíst.');
+    expect(texts()).not.toContain('Rozfocená účtenka');
+  });
+
+  it('after a photo offers to finish or to go on, without a card of the same draft', async () => {
     app.takePhoto.mockImplementation(async () => {
       await addDraft('new');
-      return 'new';
+      return { draftId: 'new', rescued: false };
     });
     await show(<MonthScreen />);
     await press('Vyfotit');
-    expect(button('Vyfotit')).toBeUndefined();
+    expect(texts()).toContain('Vyfoceno: 1 fotka. Je na ní celá účtenka?');
+    expect(texts()).not.toContain('Rozfocená účtenka');
+    expect(titles()).toEqual([
+      ['Hotovo', false],
+      ['Další část', false],
+      ['Smazat', false],
+    ]);
+    await addPhoto(db, 'new', 'new-2.jpg');
+    await act(() => session.wake());
+    app.takePhoto.mockReturnValueOnce(new Promise(() => undefined));
+    await press('Další část');
+    expect(app.takePhoto).toHaveBeenLastCalledWith('new');
+    expect(texts()).toContain('Vyfoceno: 2 fotky. Je na nich celá účtenka?');
+    expect(titles()).toEqual([
+      ['Hotovo', true],
+      ['Další část', true],
+      ['Smazat', true],
+    ]);
+  });
+
+  it('finishes the draft in the bottom bar', async () => {
+    app.takePhoto.mockImplementation(async () => {
+      await addDraft('new');
+      return { draftId: 'new', rescued: false };
+    });
+    await show(<MonthScreen />);
+    await press('Vyfotit');
     await press('Hotovo');
+    expect(button('Vyfotit')).toBeDefined();
+    expect(texts()).toContain('1 účtenka čeká na odeslání');
+  });
+
+  it('after a photo of an earlier launch says so and shows its draft as a card', async () => {
+    app.takePhoto.mockImplementation(async () => {
+      await addDraft('earlier');
+      return { draftId: 'earlier', rescued: true };
+    });
+    await show(<MonthScreen />);
+    await press('Vyfotit');
+    expect(texts()).toContain('Našla se dřívější fotka');
+    expect(texts()).toContain('Rozfocená účtenka');
     expect(button('Vyfotit')).toBeDefined();
   });
 
@@ -273,8 +454,96 @@ describe('detail', () => {
     }
     expect(rendered.root.findByType(Image).props.source).toEqual({ uri: 'file:///a.jpg' });
     await press('Je to v pořádku');
-    expect(texts()).toContain('Přepsaná');
+    expect(texts()).toContain('Hotová');
     expect(button('Je to v pořádku')).toBeUndefined();
+  });
+
+  it('keeps the buttons of the old data waiting until the data after an action are there', async () => {
+    await addTranscribed('a');
+    await open('a');
+    const realTx = db.tx;
+    const tx = jest
+      .spyOn(db, 'tx')
+      .mockImplementation(() => new Promise(() => undefined))
+      .mockImplementationOnce(realTx);
+    await press('Je to v pořádku');
+    expect(titles()).toContainEqual(['Zkusit znovu', true]);
+    tx.mockRestore();
+    await act(() => session.wake());
+    await settle();
+    expect(titles()).toContainEqual(['Zkusit znovu', false]);
+    expect(texts()).toContain('Hotová');
+  });
+
+  it('lists VAT under its own heading, apart from discounts', async () => {
+    await addTranscribed('a', { slevy_dokladu: [{ nazev: 'Kupon', castka: '-5.00' }] });
+    await open('a');
+    expect(texts()).toMatch(/Kupon\n−5,00 Kč\nZ toho DPH\nDPH 12 %\n3,21 Kč/);
+  });
+
+  it('puts the notes of each item under that item', async () => {
+    await addTranscribed('a', {
+      polozky: [
+        makeItem({ nazev: 'FIRST' }),
+        makeItem({ nazev: 'SECOND', cena: '40.00', slevy: [{ nazev: null, castka: '-10.00' }] }),
+      ],
+    });
+    await open('a');
+    expect(texts()).toMatch(/FIRST\nPečivo\n30,00 Kč\nSECOND\npřed slevou 40,00 Kč/);
+  });
+
+  it('sends a transcribed receipt again only after saying that it is paid again', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await addTranscribed('a');
+    await open('a');
+    await press('Zkusit znovu');
+    expect(alert.mock.calls[0][1]).toContain('znovu zaplatí');
+    expect(texts()).toContain('Ke kontrole');
+    await choose(alert, 'Odeslat znovu');
+    expect(texts()).toContain('Čeká na odeslání');
+    expect(app.wake).toHaveBeenCalled();
+    alert.mockRestore();
+  });
+
+  it('sends a receipt without a transcript again at once', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await addDraft('a');
+    await finishDraft(db, 'a');
+    await claimNext(db, []);
+    await saveFailure(db, 'a', 'Nejde přečíst.', 'permanent');
+    await open('a');
+    await press('Zkusit znovu');
+    expect(alert).not.toHaveBeenCalled();
+    expect(texts()).toContain('Čeká na odeslání');
+    alert.mockRestore();
+  });
+
+  it('has no working button while the camera is open, and shows the messages', async () => {
+    app.wake.mockRejectedValueOnce(new Error('x'));
+    await session.wake();
+    await addTranscribed('a');
+    app.takePhoto.mockReturnValue(new Promise(() => undefined));
+    void session.takePhoto(null);
+    await open('a');
+    expect(texts()).toContain('Data v telefonu nejde načíst.');
+    expect(titles()).toEqual([
+      ['Zavřít', undefined],
+      ['Je to v pořádku', true],
+      ['Zkusit znovu', true],
+      ['Smazat', true],
+    ]);
+  });
+
+  it('that cannot be loaded again keeps what it has, with the message and a way to try again', async () => {
+    await addTranscribed('a');
+    await open('a');
+    jest.spyOn(db, 'tx').mockRejectedValueOnce(new Error('x'));
+    await act(() => session.wake());
+    await settle();
+    expect(texts()).toContain('Účtenku se nepodařilo načíst.');
+    expect(texts()).toContain('Sample Shop');
+    await press('Zkusit znovu');
+    expect(texts()).not.toContain('Účtenku se nepodařilo načíst.');
   });
 
   it('of a waiting receipt says why the last attempt failed', async () => {
@@ -303,9 +572,7 @@ describe('detail', () => {
     await open('a');
     await press('Smazat');
     expect(mockRouter.back).not.toHaveBeenCalled();
-    const confirm = alert.mock.calls[0][2]?.find(({ text }) => text === 'Smazat');
-    await act(async () => confirm?.onPress?.());
-    await settle();
+    await choose(alert, 'Smazat');
     expect(app.deletePhoto).toHaveBeenCalledWith('a.jpg');
     expect(mockRouter.back).toHaveBeenCalledTimes(1);
     alert.mockRestore();
@@ -330,6 +597,16 @@ describe('photo', () => {
     act(() => rendered.root.findByType(Image).props.onError());
     expect(texts()).toContain('Fotku nejde zobrazit.');
   });
+
+  it('is decoded for its enlarged size from the start', async () => {
+    mockParams = { file: 'a.jpg' };
+    await show(<PhotoScreen />);
+    const image = () => rendered.root.findByType(Image).props;
+    const { width } = image().style;
+    expect(image().resizeMultiplier).toBe(2);
+    await act(async () => rendered.root.findByProps({ accessibilityLabel: 'Fotka účtenky' }).props.onPress());
+    expect(image().style.width).toBe(width * 2);
+  });
 });
 
 describe('settings', () => {
@@ -340,7 +617,7 @@ describe('settings', () => {
 
   it('saves a working key and does not show it any more', async () => {
     await show(<SettingsScreen />);
-    expect(rendered.root.findByType(TextInput).props.secureTextEntry).toBe(true);
+    expect(rendered.root.findByType(TextInput).props).toMatchObject({ secureTextEntry: true, autoCorrect: false });
     await type('sk-test');
     await press('Ověřit a uložit');
     expect(keys.save).toHaveBeenCalledWith('sk-test');
@@ -380,6 +657,23 @@ describe('settings', () => {
     act(() => rendered.unmount());
     await show(<SettingsScreen />);
     expect(texts()).not.toContain('Klíč neplatí');
+  });
+
+  it('deletes the key only after a confirmation', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await show(<SettingsScreen />);
+    await press('Smazat klíč');
+    expect(keys.remove).not.toHaveBeenCalled();
+    await choose(alert, 'Smazat');
+    expect(keys.remove).toHaveBeenCalledTimes(1);
+    alert.mockRestore();
+  });
+
+  it('shows the messages', async () => {
+    app.wake.mockRejectedValueOnce(new Error('x'));
+    await session.wake();
+    await show(<SettingsScreen />);
+    expect(texts()).toContain('Data v telefonu nejde načíst.');
   });
 
   it('has no buttons for what does not exist yet', async () => {

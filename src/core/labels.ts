@@ -40,7 +40,7 @@ const STATUS_LABELS: Record<Status, string> = {
   draft: 'Rozfocená',
   pending: 'Čeká na odeslání',
   processing: 'Přepisuje se',
-  done: 'Přepsaná',
+  done: 'Hotová',
   review: 'Ke kontrole',
   error: 'Nepřepsaná',
 };
@@ -50,9 +50,12 @@ type Labelled = Pick<ReceiptRow, 'status' | 'totalHalere' | 'currency' | 'duplic
 export const statusLabel = (receipt: Labelled): string => {
   const { status, duplicateOf } = receipt;
   const label = STATUS_LABELS[status];
-  if (duplicateOf !== null) return status === 'done' ? 'Duplicita · není v součtu' : `${label} · duplicita`;
-  const isTranscribed = status === 'done' || status === 'review';
-  return isTranscribed && !isCounted(receipt) ? `${label} · není v součtu` : label;
+  if (duplicateOf !== null) {
+    return status === 'done' ? 'Duplicita · není v součtu' : `${label} · duplicita · není v součtu`;
+  }
+  // Without any transcript yet, the missing amount goes without saying.
+  const hasAmount = status === 'done' || status === 'review' || receipt.totalHalere !== null;
+  return hasAmount && !isCounted(receipt) ? `${label} · není v součtu` : label;
 };
 
 const CATEGORY_LABELS: Record<string, string> = {

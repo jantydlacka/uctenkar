@@ -213,9 +213,10 @@ describe('camera of the app', () => {
     jest.setSystemTime(new Date('2026-06-30T21:30:00Z'));
     mockDisk.set('cache/ImagePicker/x.jpeg', JPEG);
     const { takePhoto, photoUri } = await (await loadApp())();
-    const id = await takePhoto(null);
+    const photographed = await takePhoto(null);
     const [draft] = await listDrafts(db);
-    expect(draft).toEqual({ id, takenAt: '2026-06-30T23:30:00', files: [expect.any(String)] });
+    expect(photographed).toEqual({ draftId: draft.id, rescued: false });
+    expect(draft).toEqual({ id: draft.id, takenAt: '2026-06-30T23:30:00', files: [expect.any(String)] });
     expect(mockDisk.get(photoUri(draft.files[0]))).toBe(JPEG);
     expect(mockDisk.has(MARKER)).toBe(false);
     expect(mockDisk.has('cache/ImagePicker/x.jpeg')).toBe(false);
@@ -229,7 +230,7 @@ describe('camera of the app', () => {
     expect(mockDisk.has(MARKER)).toBe(true);
     mockDisk.set('cache/ImagePicker/x.jpeg', JPEG);
     jest.resetModules();
-    expect(await (await (await loadApp())()).wake()).toBeNull();
+    expect(await (await (await loadApp())()).wake()).toEqual({ message: null, unsaved: null });
     expect(await listDrafts(db)).toMatchObject([{ files: [expect.any(String)] }]);
     expect(mockDisk.has(MARKER)).toBe(false);
   });
@@ -240,12 +241,15 @@ describe('camera of the app', () => {
     void (await (await loadApp())()).takePhoto(null);
     await untilQuiet();
     jest.resetModules();
-    expect(await (await (await loadApp())()).wake()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
+    expect(await (await (await loadApp())()).wake()).toEqual({
+      message: 'Poslední fotka se neuložila. Vyfoťte ji prosím znovu.',
+      unsaved: null,
+    });
     expect(await listDrafts(db)).toEqual([]);
   });
 
   it.each(['', '{', 'null', '{"time":"x"}'])('a damaged marker %j is ignored', async (text) => {
     mockDisk.set(MARKER, Buffer.from(text));
-    expect(await (await (await loadApp())()).wake()).toBeNull();
+    expect(await (await (await loadApp())()).wake()).toEqual({ message: null, unsaved: null });
   });
 });

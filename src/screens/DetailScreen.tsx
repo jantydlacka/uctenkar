@@ -6,19 +6,32 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatAmount, skippedLabel, statusLabel } from '../core/labels';
 import { formatDate } from '../core/months';
 import type { ReceiptDetail } from '../data/receipts';
-import { allowedActions, discountLines, itemLines, loadDetail, vatLines } from './detail';
+import { allowedActions, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
 import type { DetailData } from './detail';
 import { useLoaded, useOccupied, useSession } from './hooks';
 import { colors, fonts, sizes } from './theme';
-import { AmountRow, Button, confirmDeletion, MessageBar, NotLoaded, Section } from './ui';
+import { AmountRow, Button, confirmChoice, confirmDeletion, LoadFailed, MessageBar, NotLoaded, Section } from './ui';
 
-const Actions = ({ receipt }: { receipt: ReceiptDetail }) => {
+type Occupied = { occupied: boolean };
+
+const Actions = ({ receipt, occupied }: { receipt: ReceiptDetail } & Occupied) => {
   const { confirm, notDuplicate, retry, remove } = useSession();
-  const occupied = useOccupied();
   const { id } = receipt;
   const allowed = allowedActions(receipt);
   const confirmRemoval = () =>
     confirmDeletion('Smazat účtenku?', 'Účtenka i její fotky se smažou natrvalo.', () => void remove(id));
+  const sendAgain = () => {
+    if (!isPaidAgain(receipt)) {
+      void retry(id);
+      return;
+    }
+    confirmChoice(
+      'Přepsat účtenku znovu?',
+      'Účtenka se znovu odešle k přepisu a přepis se znovu zaplatí z vašeho účtu.',
+      'Odeslat znovu',
+      () => void retry(id),
+    );
+  };
   return (
     <View style={styles.actions}>
       {allowed.includes('confirm') ? (
@@ -28,7 +41,7 @@ const Actions = ({ receipt }: { receipt: ReceiptDetail }) => {
         <Button title="Není duplicita" disabled={occupied} onPress={() => void notDuplicate(id)} />
       ) : null}
       {allowed.includes('retry') ? (
-        <Button title="Zkusit znovu" disabled={occupied} onPress={() => void retry(id)} />
+        <Button title="Zkusit znovu" disabled={occupied} onPress={sendAgain} />
       ) : null}
       {allowed.includes('delete') ? (
         <Button title="Smazat" kind="danger" disabled={occupied} onPress={confirmRemoval} />
@@ -90,7 +103,9 @@ const Photo = ({ file, onMissing }: { file: string; onMissing: () => void }) => 
   );
 };
 
-const Header = ({ receipt, original, onMissing }: DetailData & { onMissing: () => void }) => {
+type HeaderProps = DetailData & Occupied & { onMissing: () => void };
+
+const Header = ({ receipt, original, occupied, onMissing }: HeaderProps) => {
   const { shop, date, takenAt, transcript, totalHalere, currency, error, files, items } = receipt;
   return (
     <View style={styles.header}>
@@ -107,7 +122,7 @@ const Header = ({ receipt, original, onMissing }: DetailData & { onMissing: () =
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {original ? <Original original={original} /> : null}
       <Findings findings={receipt.findings} skipped={receipt.skipped} />
-      <Actions receipt={receipt} />
+      <Actions receipt={receipt} occupied={occupied} />
       {files.length > 0 ? (
         <Section title="Fotky">
           <ScrollView horizontal contentContainerStyle={styles.photos}>
@@ -126,13 +141,23 @@ const Header = ({ receipt, original, onMissing }: DetailData & { onMissing: () =
   );
 };
 
-const Footer = ({ receipt }: { receipt: ReceiptDetail }) => (
-  <View style={styles.footer}>
-    {[...discountLines(receipt), ...vatLines(receipt)].map(({ name, amount }, index) => (
-      <AmountRow key={index} name={name} amount={amount} />
-    ))}
-  </View>
-);
+const Footer = ({ receipt }: { receipt: ReceiptDetail }) => {
+  const vat = vatLines(receipt);
+  return (
+    <View style={styles.footer}>
+      {discountLines(receipt).map(({ name, amount }, index) => (
+        <AmountRow key={index} name={name} amount={amount} />
+      ))}
+      {vat.length > 0 ? (
+        <Section title="Z toho DPH">
+          {vat.map(({ name, amount }, index) => (
+            <AmountRow key={index} name={name} amount={amount} />
+          ))}
+        </Section>
+      ) : null}
+    </View>
+  );
+};
 
 export const DetailScreen = () => {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -140,7 +165,8 @@ export const DetailScreen = () => {
   const router = useRouter();
   const { bottom } = useSafeAreaInsets();
   const load = useCallback(() => loadDetail(db, id), [db, id]);
-  const { data, failed, reload } = useLoaded(load);
+  const { data, failed, settling, reload } = useLoaded(load);
+  const occupied = useOccupied() || settling;
 
   const isGone = data === null;
   useEffect(() => {
@@ -149,19 +175,19 @@ export const DetailScreen = () => {
     else router.replace('/');
   }, [isGone, router]);
 
-  if (failed || !data) {
-    return <NotLoaded text={failed ? 'Účtenku se nepodařilo načíst.' : null} onRetry={reload} />;
-  }
+  const failure = 'Účtenku se nepodařilo načíst.';
+  if (!data) return <NotLoaded text={failed ? failure : null} onRetry={reload} />;
   return (
     <View style={styles.screen}>
       <MessageBar />
+      {failed ? <LoadFailed text={failure} onRetry={reload} /> : null}
       <FlatList
         style={styles.screen}
         contentContainerStyle={[styles.content, { paddingBottom: bottom + sizes.space }]}
         data={itemLines(data.receipt)}
         keyExtractor={(_, index) => String(index)}
         renderItem={({ item }) => <AmountRow {...item} />}
-        ListHeaderComponent={<Header {...data} onMissing={reload} />}
+        ListHeaderComponent={<Header {...data} occupied={occupied} onMissing={reload} />}
         ListFooterComponent={<Footer receipt={data.receipt} />}
       />
     </View>

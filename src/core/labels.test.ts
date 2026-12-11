@@ -55,7 +55,7 @@ describe('statusLabel', () => {
     ['draft', 'Rozfocená'],
     ['pending', 'Čeká na odeslání'],
     ['processing', 'Přepisuje se'],
-    ['done', 'Přepsaná'],
+    ['done', 'Hotová'],
     ['review', 'Ke kontrole'],
     ['error', 'Nepřepsaná'],
   ])('%s -> %s', (status, expected) => {
@@ -66,8 +66,9 @@ describe('statusLabel', () => {
     expect(label({ status: 'review', totalHalere: null })).toBe('Ke kontrole · není v součtu');
     expect(label({ status: 'review', currency: 'EUR' })).toBe('Ke kontrole · není v součtu');
     expect(label({ duplicateOf: 'a' })).toBe('Duplicita · není v součtu');
-    expect(label({ status: 'review', duplicateOf: 'a' })).toBe('Ke kontrole · duplicita');
-    expect(label({ status: 'pending', duplicateOf: 'a' })).toBe('Čeká na odeslání · duplicita');
+    expect(label({ status: 'review', duplicateOf: 'a' })).toBe('Ke kontrole · duplicita · není v součtu');
+    expect(label({ status: 'pending', duplicateOf: 'a' })).toBe('Čeká na odeslání · duplicita · není v součtu');
+    expect(label({ status: 'pending', currency: 'EUR' })).toBe('Čeká na odeslání · není v součtu');
   });
 
   it('a receipt without a transcript is not reported as missing from the total', () => {

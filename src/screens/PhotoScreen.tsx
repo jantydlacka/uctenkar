@@ -9,6 +9,13 @@ import { colors, fonts, sizes } from './theme';
 /** Height to width, until the photo is loaded. */
 const USUAL_RATIO = 4 / 3;
 
+const ENLARGEMENT = 2;
+
+// Android resizes a JPEG from a file to the size of its view and does not decode it again for a new
+// size, so the photo is decoded for the enlarged size at once. RN supports `resizeMultiplier`
+// (Libraries/Image/ImageProps.js), only its TypeScript types leave it out.
+const DECODED_ENLARGED = { resizeMultiplier: ENLARGEMENT };
+
 export const PhotoScreen = () => {
   const { file } = useLocalSearchParams<{ file: string }>();
   const { photoUri } = useSession();
@@ -17,7 +24,7 @@ export const PhotoScreen = () => {
   const [ratio, setRatio] = useState(USUAL_RATIO);
   const [enlarged, setEnlarged] = useState(false);
   const [missing, setMissing] = useState(false);
-  const width = enlarged ? screenWidth * 2 : screenWidth;
+  const width = enlarged ? screenWidth * ENLARGEMENT : screenWidth;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: bottom }}>
@@ -33,6 +40,7 @@ export const PhotoScreen = () => {
               source={{ uri: photoUri(file) }}
               // A photo in its full size may be too large to draw.
               resizeMethod="resize"
+              {...DECODED_ENLARGED}
               style={{ width, height: width * ratio }}
               onLoad={({ nativeEvent: { source } }) => setRatio(source.height / source.width || USUAL_RATIO)}
               onError={() => setMissing(true)}

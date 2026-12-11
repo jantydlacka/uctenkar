@@ -14,6 +14,9 @@ export type CameraMarker = {
   knownFiles: string[] | null;
 };
 
+/** `rescued`: the photo is one left from an earlier launch; the camera did not open. */
+export type Photographed = { draftId: string; rescued: boolean };
+
 export type CameraFile = { name: string; uri: string; size: number; modified: number };
 
 export type CameraDeps = {
@@ -126,11 +129,11 @@ export const createCamera = (deps: CameraDeps) => {
 
   /**
    * Opens the camera. Returns the draft with the photo, a new one for `null`; or null when no photo was taken.
-   * A photo left from an earlier launch is returned instead, without opening the camera.
+   * A photo left from an earlier launch is saved instead, without opening the camera, maybe into another draft.
    */
-  const takePhoto = async (draftId: string | null): Promise<string | null> => {
+  const takePhoto = async (draftId: string | null): Promise<Photographed | null> => {
     const { rescuedInto, opened } = await exclusively(() => prepareLaunch(draftId));
-    if (!opened) return rescuedInto;
+    if (!opened) return { draftId: rescuedInto, rescued: true };
     let result: CameraResult;
     try {
       result = await launch();
@@ -139,7 +142,8 @@ export const createCamera = (deps: CameraDeps) => {
       if (opened.rescued) return null;
       throw error;
     }
-    return exclusively(() => settleLaunch(opened, result));
+    const id = await exclusively(() => settleLaunch(opened, result));
+    return id === null ? null : { draftId: id, rescued: false };
   };
 
   /** Finishes a launch the app did not live to see the end of. Returns a message for the user or null. */

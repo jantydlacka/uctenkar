@@ -96,6 +96,14 @@ export const ErrorView = ({ text, onRetry }: { text: string; onRetry: () => void
   );
 };
 
+/** The data shown are older; the screen keeps them. */
+export const LoadFailed = ({ text, onRetry }: { text: string; onRetry: () => void }) => (
+  <View style={[styles.message, styles.failed]} accessibilityLiveRegion="polite">
+    <Text style={[styles.body, styles.messageText]}>{text}</Text>
+    <Button title="Zkusit znovu" onPress={onRetry} />
+  </View>
+);
+
 /** `text` is null while the data are being loaded. */
 export const NotLoaded = ({ text, onRetry }: { text: string | null; onRetry: () => void }) => (
   <>
@@ -104,11 +112,14 @@ export const NotLoaded = ({ text, onRetry }: { text: string | null; onRetry: () 
   </>
 );
 
-export const confirmDeletion = (title: string, text: string, onConfirm: () => void): void =>
+export const confirmChoice = (title: string, text: string, choice: string, onConfirm: () => void): void =>
   Alert.alert(title, text, [
     { text: 'Nechat', style: 'cancel' },
-    { text: 'Smazat', style: 'destructive', onPress: onConfirm },
+    { text: choice, style: 'destructive', onPress: onConfirm },
   ]);
+
+export const confirmDeletion = (title: string, text: string, onConfirm: () => void): void =>
+  confirmChoice(title, text, 'Smazat', onConfirm);
 
 const styles = StyleSheet.create({
   button: {
@@ -153,6 +164,7 @@ const styles = StyleSheet.create({
     padding: sizes.gap,
     paddingLeft: sizes.space,
   },
+  failed: { backgroundColor: colors.warning },
   messageText: { flexGrow: 1, flexShrink: 1, flexBasis: '60%' },
   centered: {
     flex: 1,

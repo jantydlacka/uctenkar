@@ -2,7 +2,7 @@ import { makeItem, makeReceipt } from '../core/testReceipt';
 import { openTestDb } from '../data/test-db';
 import { addPhoto, claimNext, createDraft, finishDraft, saveTranscript } from '../data/receipts';
 import type { ReceiptDetail } from '../data/receipts';
-import { allowedActions, discountLines, itemLines, loadDetail, vatLines } from './detail';
+import { allowedActions, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
 
 const makeDetail = (patch: Partial<ReceiptDetail> = {}): ReceiptDetail => ({
   id: 'a',
@@ -38,6 +38,18 @@ describe('allowedActions', () => {
     ['error', { status: 'error', totalHalere: null }, ['retry', 'delete']],
   ])('%s', (_, patch, expected) => {
     expect(allowedActions(makeDetail(patch))).toEqual(expected);
+  });
+});
+
+describe('isPaidAgain', () => {
+  it.each<[string, Partial<ReceiptDetail>, boolean]>([
+    ['done', { status: 'done' }, true],
+    ['review', { status: 'review' }, true],
+    ['review with a transcript that cannot be read', { status: 'review', transcript: null }, true],
+    ['error, never transcribed', { status: 'error', transcript: null }, false],
+    ['error with a transcript', { status: 'error' }, true],
+  ])('%s', (_, patch, expected) => {
+    expect(isPaidAgain(makeDetail(patch))).toBe(expected);
   });
 });
 

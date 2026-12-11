@@ -26,6 +26,10 @@ export const allowedActions = (receipt: ReceiptDetail): Action[] => {
   return [...actions, 'delete'];
 };
 
+/** Whether sending it again pays for a transcript once more. */
+export const isPaidAgain = ({ status, transcript }: ReceiptDetail): boolean =>
+  transcript !== null || status === 'done' || status === 'review';
+
 export type Line = { name: string; amount: string };
 export type ItemLine = Line & { note: string };
 

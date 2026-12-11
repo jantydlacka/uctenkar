@@ -13,4 +13,4 @@ export const colors = {
 
 export const sizes = { space: 16, gap: 8, radius: 12, touch: 48, mainButton: 64 };
 
-export const fonts = { small: 14, body: 16, heading: 18, button: 18, title: 24, total: 40 };
+export const fonts = { small: 14, body: 16, heading: 18, title: 24, total: 40 };

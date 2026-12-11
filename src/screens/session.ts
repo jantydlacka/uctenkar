@@ -38,6 +38,8 @@ export type SessionState = {
   keyResult: KeyResult | null;
   /** Grows whenever the data may have changed. */
   revision: number;
+  /** The revision after the last action; until it is shown, the buttons show what was before. */
+  actionRevision: number;
 };
 
 export type Session = ReturnType<typeof createSession>;
@@ -45,6 +47,9 @@ export type Session = ReturnType<typeof createSession>;
 const WAKE_FAILED = 'Data v telefonu nejde načíst. Účtenky se teď neodesílají.';
 const PHOTO_FAILED = 'Fotku se nepodařilo uložit. Zkuste to prosím znovu.';
 const ACTION_FAILED = 'Nepodařilo se to. Zkuste to prosím znovu.';
+const RESCUED =
+  'Našla se dřívější fotka, která se nestihla uložit. Je teď u rozfocené účtenky, zkontrolujte ji. ' +
+  'Fotoaparát se proto neotevřel, vyfoťte prosím znovu.';
 
 /** How long the camera may stay silent after the return to the app. */
 const CAMERA_PATIENCE_MS = 5000;
@@ -61,6 +66,7 @@ export const createSession = (app: App, keys: Keys) => {
     key: 'unknown',
     keyResult: null,
     revision: 0,
+    actionRevision: 0,
   };
   let launch: object | null = null;
   let cameraTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,6 +79,8 @@ export const createSession = (app: App, keys: Keys) => {
 
   const dataChanged = () => ({ revision: state.revision + 1 });
 
+  const actionEnded = () => ({ revision: state.revision + 1, actionRevision: state.revision + 1 });
+
   const withMessage = (source: MessageSource, text: string | null) => ({
     messages: { ...state.messages, [source]: text },
   });
@@ -81,9 +89,9 @@ export const createSession = (app: App, keys: Keys) => {
 
   const wake = async (): Promise<void> => {
     try {
-      const message = await app.wake();
+      const { message, unsaved } = await app.wake();
       if (message !== null) update(withMessage('rescue', message));
-      update({ ...withMessage('wake', null), ...dataChanged() });
+      update({ messages: { ...state.messages, unsaved, wake: null }, ...dataChanged() });
     } catch (error) {
       update({ ...withMessage('wake', errorText(error, WAKE_FAILED)), ...dataChanged() });
     }
@@ -99,7 +107,7 @@ export const createSession = (app: App, keys: Keys) => {
     } catch (error) {
       update(withMessage('action', errorText(error, ACTION_FAILED)));
     }
-    update({ busy: false, ...dataChanged() });
+    update({ busy: false, ...actionEnded() });
   };
 
   /** `draftId` is null for a new receipt. */
@@ -107,18 +115,20 @@ export const createSession = (app: App, keys: Keys) => {
     if (isOccupied()) return;
     const mine = {};
     launch = mine;
-    update({ photographing: true, ...withMessage('action', null) });
+    update({ photographing: true, ...withMessage('camera', null) });
     try {
       const photographed = await app.takePhoto(draftId);
-      if (photographed !== null) update({ photographedDraftId: photographed });
+      update(withMessage('unsaved', null));
+      if (photographed?.rescued) update({ photographedDraftId: null, ...withMessage('camera', RESCUED) });
+      else if (photographed) update({ photographedDraftId: photographed.draftId });
     } catch (error) {
-      update(withMessage('action', errorText(error, PHOTO_FAILED)));
+      update(withMessage('camera', errorText(error, PHOTO_FAILED)));
     }
     if (launch === mine) {
       clearTimeout(cameraTimer);
       update({ photographing: false });
     }
-    update(dataChanged());
+    update(actionEnded());
   };
 
   /** Android may lose the answer of the camera; only opening it again then saves the photo or explains. */

@@ -39,22 +39,32 @@ export const useOpening = (open: () => Promise<Session>) => {
 /**
  * Loads on focus, when the data may have changed and when `load` changes, so `load` must be memoized.
  * The last data stay until new ones come; `failed` is about the last load.
+ * `settling`: the data may be from before the last action, so their buttons must wait.
  */
 export const useLoaded = <T>(load: () => Promise<T>) => {
-  const { revision } = useSessionState();
-  const [loaded, setLoaded] = useState<{ data?: T; failed: boolean }>({ failed: false });
+  const { revision, actionRevision } = useSessionState();
+  const [loaded, setLoaded] = useState<{ data?: T; failed: boolean; revision: number }>({
+    failed: false,
+    revision: -1,
+  });
   const [attempt, setAttempt] = useState(0);
   useFocusEffect(
     useCallback(
       () =>
         startLoad(load, (result) =>
           setLoaded(({ data }) =>
-            result.ok ? { data: result.data, failed: false } : { data, failed: true },
+            result.ok ? { data: result.data, failed: false, revision } : { data, failed: true, revision },
           ),
         ),
       // eslint-disable-next-line react-hooks/exhaustive-deps -- a new revision or attempt means a new load
       [load, revision, attempt],
     ),
   );
-  return { ...loaded, reload: () => setAttempt((count) => count + 1) };
+  const { data, failed } = loaded;
+  return {
+    data,
+    failed,
+    settling: loaded.revision < actionRevision,
+    reload: () => setAttempt((count) => count + 1),
+  };
 };

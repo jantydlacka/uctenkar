@@ -13,7 +13,7 @@ import { useLoaded, useOccupied, useSession, useSessionState } from './hooks';
 import { barFractions, draftBeingPhotographed, extraSums, loadMonth, offersSending } from './month';
 import type { MonthData } from './month';
 import { colors, fonts, sizes } from './theme';
-import { AmountRow, Button, confirmDeletion, MessageBar, NotLoaded, Section } from './ui';
+import { AmountRow, Button, confirmDeletion, LoadFailed, MessageBar, NotLoaded, Section } from './ui';
 
 const KeyPrompt = () => {
   const { push } = useRouter();
@@ -31,11 +31,16 @@ const KeyPrompt = () => {
   );
 };
 
-const DraftCard = ({ draft }: { draft: Draft }) => {
-  const { takePhoto, finishDraft, remove } = useSession();
-  const occupied = useOccupied();
-  const confirmRemoval = () =>
-    confirmDeletion('Smazat rozfocenou účtenku?', 'Fotky se smažou natrvalo.', () => void remove(draft.id));
+const useDraftRemoval = (id: string) => {
+  const { remove } = useSession();
+  return () => confirmDeletion('Smazat rozfocenou účtenku?', 'Fotky se smažou natrvalo.', () => void remove(id));
+};
+
+type Occupied = { occupied: boolean };
+
+const DraftCard = ({ draft, occupied }: { draft: Draft } & Occupied) => {
+  const { takePhoto, finishDraft } = useSession();
+  const confirmRemoval = useDraftRemoval(draft.id);
   return (
     <View style={styles.card}>
       <Text style={styles.body}>
@@ -97,15 +102,19 @@ const Categories = ({ overview }: Pick<MonthData, 'overview'>) => {
   );
 };
 
-const Header = ({ data, onShow }: { data: MonthData; onShow: (month: string) => void }) => {
+type HeaderProps = Occupied & { data: MonthData; inBottomBar: Draft | undefined; onShow: (month: string) => void };
+
+const Header = ({ data, inBottomBar, occupied, onShow }: HeaderProps) => {
   const { month, previous, next, overview, drafts, pending } = data;
   const notes = monthNotes(overview);
   return (
     <View style={styles.header}>
       <KeyPrompt />
-      {drafts.map((draft) => (
-        <DraftCard key={draft.id} draft={draft} />
-      ))}
+      {drafts
+        .filter((draft) => draft !== inBottomBar)
+        .map((draft) => (
+          <DraftCard key={draft.id} draft={draft} occupied={occupied} />
+        ))}
       <View style={styles.month}>
         <Arrow sign="‹" label="Předchozí měsíc" month={previous} onShow={onShow} />
         <Text style={styles.monthName}>{formatMonth(month)}</Text>
@@ -146,20 +155,30 @@ const ReceiptListRow = ({ receipt }: { receipt: ReceiptRow }) => {
   );
 };
 
-const BottomBar = ({ drafts, onNew }: { drafts: Draft[]; onNew: () => void }) => {
-  const { bottom } = useSafeAreaInsets();
+const DraftBar = ({ draft, occupied }: { draft: Draft } & Occupied) => {
   const { takePhoto, finishDraft } = useSession();
-  const { photographedDraftId } = useSessionState();
-  const occupied = useOccupied();
-  const draft = draftBeingPhotographed(drafts, photographedDraftId);
+  const confirmRemoval = useDraftRemoval(draft.id);
+  const count = draft.files.length;
+  return (
+    <>
+      <Text style={styles.notes}>
+        Vyfoceno: {photoCount(count)}. Je na {count === 1 ? 'ní' : 'nich'} celá účtenka?
+      </Text>
+      <Button title="Hotovo" kind="primary" large disabled={occupied} onPress={() => void finishDraft(draft.id)} />
+      <View style={styles.buttons}>
+        <Button title="Další část" disabled={occupied} onPress={() => void takePhoto(draft.id)} />
+        <Button title="Smazat" kind="danger" disabled={occupied} onPress={confirmRemoval} />
+      </View>
+    </>
+  );
+};
+
+const BottomBar = ({ draft, occupied, onNew }: Occupied & { draft: Draft | undefined; onNew: () => void }) => {
+  const { bottom } = useSafeAreaInsets();
   return (
     <View style={[styles.bottom, { paddingBottom: bottom + sizes.gap }]}>
       {draft ? (
-        <>
-          <Text style={styles.notes}>Vyfoceno: {photoCount(draft.files.length)}. Je na nich celá účtenka?</Text>
-          <Button title="Hotovo" kind="primary" large disabled={occupied} onPress={() => void finishDraft(draft.id)} />
-          <Button title="Další část" disabled={occupied} onPress={() => void takePhoto(draft.id)} />
-        </>
+        <DraftBar draft={draft} occupied={occupied} />
       ) : (
         <Button title="Vyfotit" kind="primary" large disabled={occupied} onPress={onNew} />
       )}
@@ -171,29 +190,34 @@ export const MonthScreen = () => {
   const { db, takePhoto } = useSession();
   const [wanted, setWanted] = useState<string | null>(null);
   const load = useCallback(() => loadMonth(db, wanted, localDate(new Date())), [db, wanted]);
-  const { data, failed, reload } = useLoaded(load);
+  const { data, failed, settling, reload } = useLoaded(load);
+  const { photographedDraftId } = useSessionState();
+  const occupied = useOccupied() || settling;
 
   const photographNew = () => {
     setWanted(null);
     void takePhoto(null);
   };
 
-  if (failed || !data) {
-    return <NotLoaded text={failed ? 'Přehled se nepodařilo načíst.' : null} onRetry={reload} />;
-  }
+  const failure = 'Přehled se nepodařilo načíst.';
+  if (!data) return <NotLoaded text={failed ? failure : null} onRetry={reload} />;
+  const inBottomBar = draftBeingPhotographed(data.drafts, photographedDraftId);
   return (
     <View style={styles.screen}>
       <MessageBar />
+      {failed ? <LoadFailed text={failure} onRetry={reload} /> : null}
       <FlatList
         style={styles.screen}
         contentContainerStyle={styles.content}
         data={data.overview.receipts}
         keyExtractor={({ id }) => id}
         renderItem={({ item }) => <ReceiptListRow receipt={item} />}
-        ListHeaderComponent={<Header data={data} onShow={setWanted} />}
+        ListHeaderComponent={
+          <Header data={data} inBottomBar={inBottomBar} occupied={occupied} onShow={setWanted} />
+        }
         ListEmptyComponent={<Text style={styles.notes}>V tomto měsíci není žádná účtenka.</Text>}
       />
-      <BottomBar drafts={data.drafts} onNew={photographNew} />
+      <BottomBar draft={inBottomBar} occupied={occupied} onNew={photographNew} />
     </View>
   );
 };

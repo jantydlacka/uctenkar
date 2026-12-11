@@ -3,10 +3,14 @@ import { makeReceipt } from '../core/testReceipt';
 import type { Db } from '../data/db';
 import { openTestDb } from '../data/test-db';
 import { CameraError } from '../queue/camera';
+import type { Photographed } from '../queue/camera';
+import type { WakeReport } from '../queue/wake';
 import type { QueueState } from '../queue/queue';
 import { createSession } from './session';
 
 const IDLE: QueueState = { running: false, message: null };
+const QUIET: WakeReport = { message: null, unsaved: null };
+const taken = (draftId: string): Photographed => ({ draftId, rescued: false });
 const RELEASE_MS = 5000;
 
 const deferred = <T>() => {
@@ -35,13 +39,13 @@ const setUp = () => {
   let publish: (state: QueueState) => void = () => undefined;
   const app = {
     db,
-    wake: jest.fn<Promise<string | null>, []>().mockResolvedValue(null),
+    wake: jest.fn<Promise<WakeReport>, []>().mockResolvedValue(QUIET),
     subscribe: jest.fn((listener: (state: QueueState) => void) => {
       publish = listener;
       listener(IDLE);
       return () => undefined;
     }),
-    takePhoto: jest.fn<Promise<string | null>, [string | null]>().mockResolvedValue(null),
+    takePhoto: jest.fn<Promise<Photographed | null>, [string | null]>().mockResolvedValue(null),
     deletePhoto: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
     photoUri: (name: string) => `file:///${name}`,
   };
@@ -119,7 +123,7 @@ describe('messages', () => {
 
   it('closed by the user are gone, the others stay', () => {
     const { app, session, queue, messages } = setUp();
-    app.wake.mockResolvedValue('x');
+    app.wake.mockResolvedValue({ message: 'x', unsaved: null });
     session.start();
     queue({ running: false, message: 'q' });
     session.dismiss('queue');
@@ -128,10 +132,30 @@ describe('messages', () => {
 
   it('what wake returns stays although a later wake has nothing to say', async () => {
     const { app, session, messages } = setUp();
-    app.wake.mockResolvedValueOnce('Poslední fotka se neuložila.');
+    app.wake.mockResolvedValueOnce({ message: 'Poslední fotka se neuložila.', unsaved: null });
     await session.wake();
     await session.wake();
     expect(messages().rescue).toBe('Poslední fotka se neuložila.');
+  });
+
+  it('about a photo not saved yet goes once a later wake no longer reports it', async () => {
+    const { app, session, messages } = setUp();
+    app.wake.mockResolvedValueOnce({ message: null, unsaved: 'Zatím neuložena.' });
+    await session.wake();
+    expect(messages().unsaved).toBe('Zatím neuložena.');
+    app.wake.mockRejectedValueOnce(new Error('x'));
+    await session.wake();
+    expect(messages().unsaved).toBe('Zatím neuložena.');
+    await session.wake();
+    expect(messages().unsaved).toBeNull();
+  });
+
+  it('about a photo not saved yet goes once a photo was taken, the earlier one is saved then', async () => {
+    const { app, session, messages } = setUp();
+    app.wake.mockResolvedValueOnce({ message: null, unsaved: 'Zatím neuložena.' });
+    await session.wake();
+    await session.takePhoto(null);
+    expect(messages().unsaved).toBeNull();
   });
 
   it('what wake rejects with is Czech and stays until a wake succeeds', async () => {
@@ -139,6 +163,7 @@ describe('messages', () => {
     app.wake.mockRejectedValueOnce(new Error('SQLITE_IOERR'));
     await session.wake();
     expect(messages().wake).toBe('Data v telefonu nejde načíst. Účtenky se teď neodesílají.');
+    expect(session.getState().revision).toBe(1);
     await session.wake();
     expect(messages().wake).toBeNull();
   });
@@ -154,13 +179,13 @@ describe('messages', () => {
 describe('takePhoto', () => {
   it('two taps open the camera once', async () => {
     const { app, session } = setUp();
-    const camera = deferred<string | null>();
+    const camera = deferred<Photographed | null>();
     app.takePhoto.mockReturnValue(camera.promise);
     void session.takePhoto(null);
     void session.takePhoto(null);
     expect(app.takePhoto).toHaveBeenCalledTimes(1);
     expect(session.getState().photographing).toBe(true);
-    camera.resolve('a');
+    camera.resolve(taken('a'));
     await settle();
     expect(session.getState().photographing).toBe(false);
     void session.takePhoto('a');
@@ -169,16 +194,26 @@ describe('takePhoto', () => {
 
   it('goes on with the returned draft, not with the one it was called for', async () => {
     const { app, session } = setUp();
-    app.takePhoto.mockResolvedValue('other');
+    app.takePhoto.mockResolvedValue(taken('other'));
     await session.takePhoto('a');
     expect(session.getState().photographedDraftId).toBe('other');
+  });
+
+  it.each([null, 'b'])('for %s that rescued an earlier photo says so and asks about no draft', async (draftId) => {
+    const { app, session, messages } = setUp();
+    app.takePhoto.mockResolvedValueOnce(taken('b'));
+    await session.takePhoto('b');
+    app.takePhoto.mockResolvedValueOnce({ draftId: 'a', rescued: true });
+    await session.takePhoto(draftId);
+    expect(messages().camera).toContain('Našla se dřívější fotka');
+    expect(session.getState().photographedDraftId).toBeNull();
   });
 
   it('without a photo claims nothing', async () => {
     const { session, messages } = setUp();
     await session.takePhoto(null);
     expect(session.getState().photographedDraftId).toBeNull();
-    expect(messages().action).toBeNull();
+    expect(messages().camera).toBeNull();
     expect(await listDrafts(db)).toEqual([]);
   });
 
@@ -189,8 +224,18 @@ describe('takePhoto', () => {
     const { app, session, messages } = setUp();
     app.takePhoto.mockRejectedValueOnce(error);
     await session.takePhoto(null);
-    expect(messages().action).toBe(expected);
+    expect(messages().camera).toBe(expected);
     expect(session.getState().photographing).toBe(false);
+  });
+
+  it('an error stays when the user does something else', async () => {
+    const { app, session, messages } = setUp();
+    app.takePhoto.mockRejectedValueOnce(new CameraError('Vyfoťte ji znovu.'));
+    await session.takePhoto(null);
+    await session.retry('gone');
+    expect(messages().camera).toBe('Vyfoťte ji znovu.');
+    await session.takePhoto(null);
+    expect(messages().camera).toBeNull();
   });
 
   it('meanwhile a draft cannot be finished, the photo would miss it', async () => {
@@ -243,10 +288,24 @@ describe('a camera that never answers', () => {
     expect(session.getState().photographing).toBe(true);
   });
 
+  it('that answers in time does not release the next one later', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const { app, session } = setUp();
+    const answer = deferred<Photographed | null>();
+    app.takePhoto.mockReturnValueOnce(answer.promise).mockReturnValueOnce(new Promise(() => undefined));
+    void session.takePhoto(null);
+    session.onAppState('active');
+    answer.resolve(null);
+    await settle();
+    void session.takePhoto(null);
+    jest.advanceTimersByTime(RELEASE_MS);
+    expect(session.getState().photographing).toBe(true);
+  });
+
   it('and answers late does not release the next one', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     const { app, session } = setUp();
-    const late = deferred<string | null>();
+    const late = deferred<Photographed | null>();
     app.takePhoto.mockReturnValueOnce(late.promise).mockReturnValueOnce(new Promise(() => undefined));
     void session.takePhoto(null);
     session.onAppState('active');
@@ -367,6 +426,18 @@ describe('actions', () => {
     await session.remove('a');
     expect(session.getState().revision).toBeGreaterThan(revision);
   });
+
+  it.each<[string, (session: ReturnType<typeof setUp>['session']) => Promise<void>]>([
+    ['an action', (session) => session.retry('gone')],
+    ['a photo', (session) => session.takePhoto(null)],
+  ])('%s tells the screens which revision has to be loaded before its buttons work again', async (_, act) => {
+    const { session } = setUp();
+    await act(session);
+    const { revision, actionRevision } = session.getState();
+    expect(actionRevision).toBe(revision);
+    await session.wake();
+    expect(session.getState().actionRevision).toBe(actionRevision);
+  });
 });
 
 describe('key', () => {
@@ -399,7 +470,7 @@ describe('key', () => {
     expect(await session.submitKey(KEY)).toBe(false);
     expect(keys.save).not.toHaveBeenCalled();
     expect(session.getState().keyResult).toBe('unverified');
-    expect(await session.saveUnverifiedKey(KEY)).toBe(true);
+    expect(await session.saveUnverifiedKey(` ${KEY}\n`)).toBe(true);
     expect(keys.save).toHaveBeenCalledWith(KEY);
     expect(session.getState()).toMatchObject({ key: 'saved', keyResult: 'savedUnverified' });
   });

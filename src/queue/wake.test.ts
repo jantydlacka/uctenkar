@@ -1,5 +1,7 @@
 import { createWake } from './wake';
 
+const NOTHING = { message: null, unsaved: null };
+
 const setUp = () => {
   const order: string[] = [];
   const step = (name: string) =>
@@ -30,7 +32,7 @@ describe('wake', () => {
   it('does not wait for the queue', async () => {
     const { wake, deps } = setUp();
     deps.run.mockReturnValue(new Promise(() => undefined));
-    expect(await wake()).toBeNull();
+    expect(await wake()).toEqual(NOTHING);
   });
 
   it('a failed reset sends nothing and is tried again next time', async () => {
@@ -45,14 +47,21 @@ describe('wake', () => {
   it('passes on the message about a lost photo', async () => {
     const { wake, deps } = setUp();
     deps.rescuePhoto.mockResolvedValueOnce('lost');
-    expect(await wake()).toBe('lost');
+    expect(await wake()).toEqual({ message: 'lost', unsaved: null });
     expect(deps.run).toHaveBeenCalledTimes(1);
   });
 
   it('a photo that cannot be rescued now is reported and the queue still runs', async () => {
     const { wake, deps, order } = setUp();
     deps.rescuePhoto.mockRejectedValueOnce(new Error('disk full'));
-    expect(await wake()).toBe('Poslední fotku se zatím nepodařilo uložit.');
+    expect(await wake()).toEqual({ message: null, unsaved: 'Poslední fotku se zatím nepodařilo uložit.' });
     expect(order).toEqual(['reset', 'run']);
+  });
+
+  it('a later rescue that does not fail ends the report', async () => {
+    const { wake, deps } = setUp();
+    deps.rescuePhoto.mockRejectedValueOnce(new Error('disk full'));
+    await wake();
+    expect(await wake()).toEqual(NOTHING);
   });
 });

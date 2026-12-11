@@ -61,6 +61,9 @@ beforeEach(() => {
   ids = 0;
 });
 
+const fresh = (draftId: string) => ({ draftId, rescued: false });
+const rescued = (draftId: string) => ({ draftId, rescued: true });
+
 const drafts = async () => (await listDrafts(db)).map(({ id, files }) => [id, ...files]);
 
 /** Opens the camera and leaves it open; `settle` ends the launch. */
@@ -82,15 +85,15 @@ const killBehindCamera = async (draftId: string | null = null, before = startApp
 describe('takePhoto', () => {
   it('starts a draft with the photo', async () => {
     const { camera, disk } = startApp();
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
     expect(await listDrafts(db)).toEqual([{ id: 'new1', takenAt: TAKEN, files: ['1-camera.jpg'] }]);
     expect(disk.marker).toBeNull();
   });
 
   it('adds another part to the draft', async () => {
     const { camera } = startApp();
-    const id = await camera.takePhoto(null);
-    expect(await camera.takePhoto(id)).toBe(id);
+    await camera.takePhoto(null);
+    expect(await camera.takePhoto('new1')).toEqual(fresh('new1'));
     expect(await drafts()).toEqual([['new1', '1-camera.jpg', '2-camera.jpg']]);
   });
 
@@ -124,21 +127,21 @@ describe('takePhoto', () => {
     deps.launch.mockRejectedValueOnce(new Error('no permission'));
     await expect(camera.takePhoto(null)).rejects.toThrow('no permission');
     expect(disk.marker).toBeNull();
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
   });
 
   it('keeps the photo in a new draft when its draft is gone', async () => {
     const { camera } = startApp();
-    const id = await camera.takePhoto(null);
+    await camera.takePhoto(null);
     await deleteReceipt(db, 'new1');
-    expect(await camera.takePhoto(id)).toBe('new2');
+    expect(await camera.takePhoto('new1')).toEqual(fresh('new2'));
     expect(await drafts()).toEqual([['new2', '2-camera.jpg']]);
   });
 
   it('a photo recorded is a success even when the marker cannot be cleared', async () => {
     const { camera, deps } = startApp();
     deps.marker.clear.mockRejectedValueOnce(new Error('busy'));
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
   });
 
   it('a photo whose file cannot be stored is rescued next time', async () => {
@@ -309,15 +312,23 @@ describe('rescuePhoto after the app was killed', () => {
   it('takePhoto rescues first and does not open the camera', async () => {
     const { camera, deps, disk } = await killBehindCamera();
     addFile(disk, 'temp.jpeg', TIME + 5000);
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(rescued('new1'));
     expect(deps.launch).not.toHaveBeenCalled();
     expect(await drafts()).toEqual([['new1', '1-temp.jpeg']]);
+  });
+
+  it('takePhoto for another draft says which draft got the rescued photo', async () => {
+    await createDraft(db, 'a', TAKEN);
+    await createDraft(db, 'b', TAKEN);
+    const { camera, disk } = await killBehindCamera('a');
+    addFile(disk, 'temp.jpeg', TIME + 5000);
+    expect(await camera.takePhoto('b')).toEqual(rescued('a'));
   });
 
   it('takePhoto reports a lost photo and works the next time', async () => {
     const { camera } = await killBehindCamera();
     await expect(camera.takePhoto(null)).rejects.toThrow('Poslední fotka se neuložila.');
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
   });
 });
 
@@ -345,7 +356,7 @@ describe('the file of the camera', () => {
   it('that cannot be deleted does not matter', async () => {
     const { camera, deps } = startApp();
     deps.removeCameraFile.mockRejectedValue(new Error('busy'));
-    expect(await camera.takePhoto(null)).toBe('new1');
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
   });
 
   it('is kept when the photo cannot be stored', async () => {
@@ -364,7 +375,7 @@ describe('a launch in progress', () => {
     const { taken, settle } = await openCamera(app);
     await expect(app.camera.takePhoto(null)).rejects.toThrow('Zavřete aplikaci');
     settle(photo('camera.jpg'));
-    expect(await taken).toBe('new1');
+    expect(await taken).toEqual(fresh('new1'));
     expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
   });
 
@@ -389,7 +400,7 @@ describe('a launch in progress', () => {
     expect(app.disk.marker).not.toBeNull();
     settle(photo('camera.jpg'));
     expect(await app.camera.rescuePhoto()).toBeNull();
-    expect(await taken).toBe('new1');
+    expect(await taken).toEqual(fresh('new1'));
     expect(await app.camera.rescuePhoto()).toBeNull();
     expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
   });
@@ -397,7 +408,7 @@ describe('a launch in progress', () => {
   it('called together, rescuePhoto and takePhoto do not disturb each other', async () => {
     const { camera } = startApp();
     const [taken, message] = await Promise.all([camera.takePhoto(null), camera.rescuePhoto()]);
-    expect([taken, message]).toEqual(['new1', null]);
+    expect([taken, message]).toEqual([fresh('new1'), null]);
     expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
   });
 
@@ -405,13 +416,13 @@ describe('a launch in progress', () => {
     const app = startApp();
     const { taken, settle } = await openCamera(app);
     addFile(app.disk, 'temp.jpeg', TIME + 5000);
-    expect(await app.camera.takePhoto(null)).toBe('new1');
+    expect(await app.camera.takePhoto(null)).toEqual(rescued('new1'));
     expect(app.deps.launch).toHaveBeenCalledTimes(1);
     expect(app.disk.marker).toBeNull();
     settle(photo('camera.jpg'));
     expect(await taken).toBeNull();
     expect(await drafts()).toEqual([['new1', '1-temp.jpeg']]);
-    expect(await app.camera.takePhoto(null)).toBe('new2');
+    expect(await app.camera.takePhoto(null)).toEqual(fresh('new2'));
   });
 
   it('with nothing to rescue asks to reopen the app and keeps the marker', async () => {
@@ -441,7 +452,7 @@ describe('a launch in progress', () => {
       throw new Error('disk full');
     });
     await expect(app.camera.takePhoto(null)).rejects.toThrow('disk full');
-    expect(await taken).toBe('new1');
+    expect(await taken).toEqual(fresh('new1'));
     expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
   });
 });
