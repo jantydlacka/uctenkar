@@ -359,6 +359,42 @@ describe('validate: missing and unreadable data', () => {
   });
 });
 
+describe('validate: decimals', () => {
+  it('a total with three decimals is an error, even when everything adds up', () => {
+    const t = makeReceipt({
+      celkem: '1.234',
+      zaokrouhleni: null,
+      k_uhrade: '1.234',
+      polozky: [makeItem({ mnozstvi: null, cena_za_jednotku: null, cena: '1.234' })],
+      platby: cardPayment('1.234'),
+      dph_rekapitulace: null,
+    });
+    expect(validate(t, TODAY).findings).toEqual([
+      { check: 'desetinna_mista', text: 'Částka „1.234“ (celkem) má víc než dvě desetinná místa.', severity: 'error' },
+      {
+        check: 'desetinna_mista',
+        text: 'Částka „1.234“ (položka 1, cena) má víc než dvě desetinná místa.',
+        severity: 'error',
+      },
+    ]);
+  });
+
+  it('counts the printed decimals, also zeros', () => {
+    const t = makeReceipt({ celkem: '30,000', k_uhrade: '30.000' });
+    expect(checksOf(t)).toEqual(['desetinna_mista']);
+  });
+
+  it.each(['30', '30.5', '30,50', '-30.00'])('%s is a whole amount of haléře', (cena) => {
+    const t = makeReceipt({ polozky: [makeItem({ cena, mnozstvi: null, cena_za_jednotku: null })] });
+    expect(checksOf(t)).not.toContain('desetinna_mista');
+  });
+
+  it('a unit price may have more decimals', () => {
+    const t = makeReceipt({ polozky: [makeItem({ mnozstvi: '0.5', cena_za_jednotku: '60.004' })] });
+    expect(checksOf(t)).toEqual([]);
+  });
+});
+
 describe('validate: currency', () => {
   it('a foreign currency is an error finding', () => {
     const finding = validate(makeReceipt({ mena: 'EUR' }), TODAY).findings.find(

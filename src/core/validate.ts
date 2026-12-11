@@ -135,6 +135,19 @@ const checkTotal = ({ total, items, receiptDiscounts }: Parsed, report: Report) 
   }
 };
 
+// An amount is whole haléře; a third decimal is a misreading, or a thousands dot read as a decimal one.
+const checkDecimals = (t: Transcript, report: Report) => {
+  const printed: [string | null, string][] = [
+    [t.celkem, 'celkem'],
+    ...t.polozky.map((item, index): [string | null, string] => [item.cena, `položka ${index + 1}, cena`]),
+  ];
+  for (const [raw, where] of printed) {
+    if (raw !== null && parseDecimal(raw) !== null && /[.,]\d{3,}$/.test(raw.trim())) {
+      report.add('desetinna_mista', `Částka „${raw}“ (${where}) má víc než dvě desetinná místa.`);
+    }
+  }
+};
+
 const checkRounding = ({ total, rounding, due }: Parsed, report: Report) => {
   const rounded = orZero(rounding);
   if (total == null || due == null || rounded === undefined) {
@@ -293,6 +306,7 @@ export const validate = (t: Transcript, today: string): ValidateResult => {
     report.add('cizi_mena', `Účtenka je v měně ${t.mena}, aplikace počítá jen v korunách.`);
   }
   checkTotal(parsed, report);
+  checkDecimals(t, report);
   checkRounding(parsed, report);
   checkPayments(parsed, report);
   for (const item of parsed.items) {
