@@ -512,7 +512,7 @@ describe('detail', () => {
     alert.mockRestore();
   });
 
-  it('sends a receipt without a transcript again at once', async () => {
+  it('sends a receipt that failed without a transcript again only after saying that it is paid', async () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
     await addDraft('a');
     await finishDraft(db, 'a');
@@ -520,8 +520,21 @@ describe('detail', () => {
     await saveFailure(db, 'a', 'Nejde přečíst.', 'permanent');
     await open('a');
     await press('Zkusit znovu');
-    expect(alert).not.toHaveBeenCalled();
+    expect(alert.mock.calls[0][1]).toContain('zaplatí');
+    expect(texts()).toContain('Nepřepsaná');
+    await choose(alert, 'Odeslat znovu');
     expect(texts()).toContain('Čeká na odeslání');
+    alert.mockRestore();
+  });
+
+  it('says before deleting a receipt being transcribed that it may be paid', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await addDraft('a');
+    await finishDraft(db, 'a');
+    await claimNext(db, []);
+    await open('a');
+    await press('Smazat');
+    expect(alert.mock.calls[0][1]).toBe('Účtenka i její fotky se smažou natrvalo. Přepis už možná probíhá a zaplatí se.');
     alert.mockRestore();
   });
 

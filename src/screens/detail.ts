@@ -22,13 +22,22 @@ export const allowedActions = (receipt: ReceiptDetail): Action[] => {
   const actions: Action[] = [];
   if (status === 'review' && isCounted(receipt)) actions.push('confirm');
   if (duplicateOf !== null) actions.push('notDuplicate');
-  if (status === 'done' || status === 'review' || status === 'error') actions.push('retry');
+  else if (status === 'done' || status === 'review' || status === 'error') actions.push('retry');
   return [...actions, 'delete'];
 };
 
-/** Whether sending it again pays for a transcript once more. */
-export const isPaidAgain = ({ status, transcript }: ReceiptDetail): boolean =>
-  transcript !== null || status === 'done' || status === 'review';
+/**
+ * Whether it has been sent before, so sending it again pays once more. A recorded error may also be
+ * one of the app's own; asking then too is the safe side.
+ */
+export const isPaidAgain = ({ status, transcript, attempts, error }: ReceiptDetail): boolean =>
+  transcript !== null || status === 'done' || status === 'review' || attempts > 0 || error !== null;
+
+/** The queue may already be paying for the transcript of a receipt in `processing`. */
+export const deletionText = ({ status }: ReceiptDetail): string =>
+  status === 'processing'
+    ? 'Účtenka i její fotky se smažou natrvalo. Přepis už možná probíhá a zaplatí se.'
+    : 'Účtenka i její fotky se smažou natrvalo.';
 
 export type Line = { name: string; amount: string };
 export type ItemLine = Line & { note: string };

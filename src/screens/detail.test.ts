@@ -2,7 +2,7 @@ import { makeItem, makeReceipt } from '../core/testReceipt';
 import { openTestDb } from '../data/test-db';
 import { addPhoto, claimNext, createDraft, finishDraft, saveTranscript } from '../data/receipts';
 import type { ReceiptDetail } from '../data/receipts';
-import { allowedActions, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
+import { allowedActions, deletionText, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
 
 const makeDetail = (patch: Partial<ReceiptDetail> = {}): ReceiptDetail => ({
   id: 'a',
@@ -15,6 +15,7 @@ const makeDetail = (patch: Partial<ReceiptDetail> = {}): ReceiptDetail => ({
   documentDiscountHalere: 0,
   error: null,
   duplicateOf: null,
+  attempts: 0,
   transcript: makeReceipt(),
   findings: [],
   skipped: [],
@@ -33,8 +34,8 @@ describe('allowedActions', () => {
     ['review, counted', { status: 'review' }, ['confirm', 'retry', 'delete']],
     ['review without a total', { status: 'review', totalHalere: null }, ['retry', 'delete']],
     ['review in a foreign currency', { status: 'review', currency: 'EUR' }, ['retry', 'delete']],
-    ['review of a duplicate', { status: 'review', duplicateOf: 'b' }, ['notDuplicate', 'retry', 'delete']],
-    ['done duplicate', { status: 'done', duplicateOf: 'b' }, ['notDuplicate', 'retry', 'delete']],
+    ['review of a duplicate', { status: 'review', duplicateOf: 'b' }, ['notDuplicate', 'delete']],
+    ['done duplicate', { status: 'done', duplicateOf: 'b' }, ['notDuplicate', 'delete']],
     ['error', { status: 'error', totalHalere: null }, ['retry', 'delete']],
   ])('%s', (_, patch, expected) => {
     expect(allowedActions(makeDetail(patch))).toEqual(expected);
@@ -46,10 +47,26 @@ describe('isPaidAgain', () => {
     ['done', { status: 'done' }, true],
     ['review', { status: 'review' }, true],
     ['review with a transcript that cannot be read', { status: 'review', transcript: null }, true],
-    ['error, never transcribed', { status: 'error', transcript: null }, false],
+    ['error, never sent', { status: 'error', transcript: null }, false],
     ['error with a transcript', { status: 'error' }, true],
+    ['error after attempts', { status: 'error', transcript: null, attempts: 2 }, true],
+    ['error the API answered', { status: 'error', transcript: null, error: 'Na fotce není účtenka.' }, true],
   ])('%s', (_, patch, expected) => {
     expect(isPaidAgain(makeDetail(patch))).toBe(expected);
+  });
+});
+
+describe('deletionText', () => {
+  const PERMANENT = 'Účtenka i její fotky se smažou natrvalo.';
+  it.each<[ReceiptDetail['status'], string]>([
+    ['draft', PERMANENT],
+    ['pending', PERMANENT],
+    ['processing', `${PERMANENT} Přepis už možná probíhá a zaplatí se.`],
+    ['done', PERMANENT],
+    ['review', PERMANENT],
+    ['error', PERMANENT],
+  ])('%s', (status, text) => {
+    expect(deletionText(makeDetail({ status }))).toBe(text);
   });
 });
 

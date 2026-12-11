@@ -21,7 +21,7 @@ export type ReceiptItem = {
 };
 
 export type ReceiptDetail = ReceiptRow &
-  ValidateResult & { transcript: Transcript | null; items: ReceiptItem[]; files: string[] };
+  ValidateResult & { attempts: number; transcript: Transcript | null; items: ReceiptItem[]; files: string[] };
 
 export type Draft = { id: string; takenAt: string; files: string[] };
 
@@ -350,9 +350,9 @@ export const monthOverview = (db: Db, month: string): Promise<Overview> =>
     ),
   );
 
-type StoredJson = { transcript: string | null; findings: string | null };
+type StoredJson = { attempts: number; transcript: string | null; findings: string | null };
 
-const parseStored = ({ transcript, findings }: StoredJson) => {
+const parseStored = ({ transcript, findings }: Omit<StoredJson, 'attempts'>) => {
   const unread = { transcript: null, findings: [] as Finding[], skipped: [] as string[] };
   if (transcript === null || findings === null) return unread;
   try {
@@ -369,10 +369,13 @@ export const getReceipt = (db: Db, id: string): Promise<ReceiptDetail | null> =>
   db.tx(async (inside) => {
     const receipt = await findReceipt(inside, id);
     if (!receipt) return null;
-    const [stored] = await inside.all<StoredJson>('SELECT transcript, findings FROM receipt WHERE id = ?', [id]);
+    const [{ attempts, ...stored }] = await inside.all<StoredJson>(
+      'SELECT attempts, transcript, findings FROM receipt WHERE id = ?',
+      [id],
+    );
     const items = await inside.all<ReceiptItem>(
       'SELECT type, name, quantity, halere, category FROM item WHERE receipt_id = ? ORDER BY position',
       [id],
     );
-    return { ...receipt, ...parseStored(stored), items, files: await photoFiles(inside, id) };
+    return { ...receipt, attempts, ...parseStored(stored), items, files: await photoFiles(inside, id) };
   });

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatAmount, skippedLabel, statusLabel } from '../core/labels';
 import { formatDate } from '../core/months';
 import type { ReceiptDetail } from '../data/receipts';
-import { allowedActions, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
+import { allowedActions, deletionText, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
 import type { DetailData } from './detail';
 import { useLoaded, useOccupied, useSession } from './hooks';
 import { colors, fonts, sizes } from './theme';
@@ -19,7 +19,7 @@ const Actions = ({ receipt, occupied }: { receipt: ReceiptDetail } & Occupied) =
   const { id } = receipt;
   const allowed = allowedActions(receipt);
   const confirmRemoval = () =>
-    confirmDeletion('Smazat účtenku?', 'Účtenka i její fotky se smažou natrvalo.', () => void remove(id));
+    confirmDeletion('Smazat účtenku?', deletionText(receipt), () => void remove(id));
   const sendAgain = () => {
     if (!isPaidAgain(receipt)) {
       void retry(id);
