@@ -29,6 +29,12 @@ export const toHalere = (scaled: bigint): number => {
   return Number(scaled < 0n ? -rounded : rounded);
 };
 
+/** Null when the text is null or not certainly a number. */
+export const readHalere = (text: string | null): number | null => {
+  const scaled = text === null ? null : parseDecimal(text);
+  return scaled === null ? null : toHalere(scaled);
+};
+
 /** Two decimals, with a non-breaking space between thousands and a real minus sign. */
 export const formatHalere = (halere: number): string => {
   const magnitude = Math.abs(halere);

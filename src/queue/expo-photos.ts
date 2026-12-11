@@ -8,6 +8,12 @@ const directory = () => new Directory(Paths.document, 'photos');
 
 export const photoFile = (name: string) => new File(directory(), name);
 
+/** Resolves also when there is no such file; rejects when it may still be there. */
+export const removePhotoFile = async (name: string): Promise<void> => {
+  const file = photoFile(name);
+  if (file.exists) file.delete();
+};
+
 export const createPhotoDirectory = () => directory().create({ intermediates: true, idempotent: true });
 
 /** Loading already turns the photo by its EXIF orientation; the result has no EXIF. */

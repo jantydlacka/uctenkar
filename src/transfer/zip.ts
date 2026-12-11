@@ -25,6 +25,8 @@ const END_SIZE = 22;
 const CENTRAL_SIZE = 46;
 const LOCAL_SIZE = 30;
 const MAX_COMMENT = 0xffff;
+/** For the name, the extra field and the comment of one central record; bounds the directory read whole. */
+const MAX_FIELD = 255;
 const STORED = 0;
 const DEFLATED = 8;
 const ENCRYPTED = 1;
@@ -73,6 +75,7 @@ export const readZipEntries = async (source: ZipSource, maxEntries: number): Pro
   const directoryOffset = end.view.getUint32(end.at + 16, true);
   if (disk !== 0 || startDisk !== 0 || count !== end.view.getUint16(end.at + 8, true)) fail();
   if (count > maxEntries || directoryOffset + directorySize !== end.offset) fail();
+  if (directorySize > count * (CENTRAL_SIZE + 3 * MAX_FIELD)) fail();
 
   const directory = await readExactly(source, directoryOffset, directorySize);
   const view = viewOf(directory);
@@ -83,8 +86,9 @@ export const readZipEntries = async (source: ZipSource, maxEntries: number): Pro
     if (at + CENTRAL_SIZE > directory.length || view.getUint32(at, true) !== CENTRAL_SIGNATURE) fail();
     const flags = view.getUint16(at + 8, true);
     const method = view.getUint16(at + 10, true);
-    const nameLength = view.getUint16(at + 28, true);
-    const next = at + CENTRAL_SIZE + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    const [nameLength, extraLength, commentLength] = [28, 30, 32].map((field) => view.getUint16(at + field, true));
+    if (Math.max(nameLength, extraLength, commentLength) > MAX_FIELD) fail();
+    const next = at + CENTRAL_SIZE + nameLength + extraLength + commentLength;
     if (next > directory.length || flags & ENCRYPTED || (method !== STORED && method !== DEFLATED)) fail();
     const entry: ZipEntry = {
       name: latin1(directory.subarray(at + CENTRAL_SIZE, at + CENTRAL_SIZE + nameLength)),

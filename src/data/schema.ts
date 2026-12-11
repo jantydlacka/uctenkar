@@ -1,6 +1,6 @@
 import type { Db } from './db';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 // Texts are as printed, but `date` is null when it is not possible. `taken_at` is local time without a zone.
 // `seq` is the order of insertion, which decides what is a duplicate of what.
@@ -47,6 +47,11 @@ const VERSION_1 = [
   `CREATE TABLE category_map (name TEXT NOT NULL PRIMARY KEY, category TEXT NOT NULL)`,
 ];
 
+// Photo files an import is about to write; a name stays until the file is in a receipt or deleted.
+const VERSION_2 = [`CREATE TABLE import_file (file TEXT NOT NULL PRIMARY KEY)`];
+
+const STEPS = [VERSION_1, VERSION_2];
+
 /** Its message is meant for the user. */
 export class NewerDataError extends Error {
   constructor() {
@@ -59,6 +64,8 @@ export const migrate = (db: Db): Promise<void> =>
     const [{ user_version: version }] = await inside.all<{ user_version: number }>('PRAGMA user_version');
     if (version > SCHEMA_VERSION) throw new NewerDataError();
     if (version === SCHEMA_VERSION) return;
-    for (const statement of VERSION_1) await inside.run(statement);
+    for (const statements of STEPS.slice(version)) {
+      for (const statement of statements) await inside.run(statement);
+    }
     await inside.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   });

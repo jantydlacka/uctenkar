@@ -100,4 +100,106 @@ describe('reading a zip', () => {
     zip[second + 46] = 'a'.charCodeAt(0);
     await expect(entriesOf(zip)).rejects.toThrow(ZipError);
   });
+
+  describe('the structure', () => {
+    const END = 22;
+    const two = () => zipOf({ 'a.txt': strToU8('abc'), 'b.txt': strToU8('defg') });
+    const endOf = (zip: Uint8Array) => zip.length - END;
+
+    it.each([
+      ['a disk other than the first', 4],
+      ['a directory starting on another disk', 6],
+    ])('refuses %s', async (_, field) => {
+      const zip = two();
+      view(zip).setUint16(endOf(zip) + field, 1, true);
+      await expect(entriesOf(zip)).rejects.toThrow(ZipError);
+    });
+
+    it('refuses a count on this disk that differs from the total', async () => {
+      const zip = two();
+      view(zip).setUint16(endOf(zip) + 8, 1, true);
+      await expect(entriesOf(zip)).rejects.toThrow(ZipError);
+      const other = two();
+      view(other).setUint16(endOf(other) + 10, 1, true);
+      await expect(entriesOf(other)).rejects.toThrow(ZipError);
+    });
+
+    it('refuses a directory that does not end where the end record starts', async () => {
+      const zip = two();
+      view(zip).setUint32(endOf(zip) + 16, centralRecord(zip) - 1, true);
+      await expect(entriesOf(zip)).rejects.toThrow(ZipError);
+      const other = two();
+      view(other).setUint32(endOf(other) + 12, view(other).getUint32(endOf(other) + 12, true) - 1, true);
+      await expect(entriesOf(other)).rejects.toThrow(ZipError);
+    });
+
+    it('refuses an entry that starts inside the directory', async () => {
+      const zip = two();
+      view(zip).setUint32(centralRecord(zip) + 42, centralRecord(zip), true);
+      await expect(entriesOf(zip)).rejects.toThrow(ZipError);
+    });
+
+    it('refuses bytes left over after the last record of the directory', async () => {
+      const zip = two();
+      const end = endOf(zip);
+      const longer = new Uint8Array(zip.length + 4);
+      longer.set(zip.subarray(0, end));
+      longer.set(zip.subarray(end), end + 4);
+      view(longer).setUint32(end + 4 + 12, view(zip).getUint32(end + 12, true) + 4, true);
+      await expect(entriesOf(longer)).rejects.toThrow(ZipError);
+    });
+
+    it('refuses a record that runs over the end of the directory', async () => {
+      const zip = two();
+      const second = centralRecord(zip) + 46 + 'a.txt'.length;
+      view(zip).setUint16(second + 32, 10, true);
+      await expect(entriesOf(zip)).rejects.toThrow(ZipError);
+    });
+
+    /** One entry whose central record has an extra field and a comment of these lengths. */
+    const withExtra = (extra: number, comment: number) => {
+      const zip = zipOf({ 'a.txt': strToU8('abc') });
+      const end = endOf(zip);
+      const added = extra + comment;
+      const longer = new Uint8Array(zip.length + added);
+      longer.set(zip.subarray(0, end));
+      longer.set(zip.subarray(end), end + added);
+      view(longer).setUint16(centralRecord(zip) + 30, extra, true);
+      view(longer).setUint16(centralRecord(zip) + 32, comment, true);
+      view(longer).setUint32(end + added + 12, view(zip).getUint32(end + 12, true) + added, true);
+      return longer;
+    };
+
+    it('takes an extra field and a comment of 255 bytes', async () => {
+      expect((await entriesOf(withExtra(255, 255))).map(({ name }) => name)).toEqual(['a.txt']);
+    });
+
+    it.each([
+      [256, 0],
+      [0, 256],
+    ])('refuses an extra field of %s bytes or a comment of %s bytes', async (extra, comment) => {
+      await expect(entriesOf(withExtra(extra, comment))).rejects.toThrow(ZipError);
+    });
+
+    it('takes a name of 255 bytes and refuses a longer one', async () => {
+      expect(await entriesOf(zipOf({ ['a'.repeat(255)]: strToU8('abc') }))).toHaveLength(1);
+      await expect(entriesOf(zipOf({ ['a'.repeat(256)]: strToU8('abc') }))).rejects.toThrow(ZipError);
+    });
+
+    it('refuses a directory bigger than its records can be, without reading it', async () => {
+      const zip = zipOf({ 'a.txt': new Uint8Array(2000) });
+      const end = endOf(zip);
+      view(zip).setUint32(end + 16, 0, true);
+      view(zip).setUint32(end + 12, end, true);
+      const read = jest.fn(memorySource(zip).read);
+      await expect(readZipEntries({ size: zip.length, read }, LIMIT)).rejects.toThrow(ZipError);
+      expect(read.mock.calls.filter(([offset, length]) => offset === 0 && length === end)).toEqual([]);
+    });
+
+    it('refuses an entry whose local header has another signature', async () => {
+      const zip = two();
+      zip[0] ^= 0xff;
+      await expect(contentOf(zip, 'a.txt')).rejects.toThrow(ZipError);
+    });
+  });
 });

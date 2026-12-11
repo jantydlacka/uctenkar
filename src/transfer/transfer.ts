@@ -1,13 +1,23 @@
 import { strFromU8, strToU8, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 
 import type { Db } from '../data/db';
-import { insertReceipts, listCategoryMap, listReceiptIds, listStoredReceipts } from '../data/transfer';
+import {
+  forgetImportFile,
+  forgetUsedImportFiles,
+  insertReceipts,
+  listCategoryMap,
+  listReceiptIds,
+  listStoredReceipts,
+  listUnusedImportFiles,
+  recordImportFiles,
+} from '../data/transfer';
 import {
   BACKUP_FORMAT,
   checkEntries,
   checkPhotos,
   DATA_ENTRY,
   importedStatus,
+  isPaid,
   LIMITS,
   notBackup,
   parseBackup,
@@ -16,7 +26,7 @@ import {
   startsLikeJpeg,
   tooBig,
 } from './backup';
-import type { Backup, BackupReceipt, ImportPlan } from './backup';
+import type { Backup, ImportPlan } from './backup';
 import { readZipEntries, readZipEntry, ZipError } from './zip';
 import type { ZipEntry, ZipSource } from './zip';
 
@@ -28,7 +38,10 @@ export type TransferDeps = {
   readPhoto: (name: string) => Promise<Uint8Array>;
   /** Never overwrites a photo. */
   writePhoto: (name: string, bytes: Uint8Array) => Promise<void>;
+  /** Also resolves when there is no such photo; rejects when it may still be there. */
   deletePhoto: (name: string) => Promise<void>;
+  /** For tests; an export never exceeds what an import takes. */
+  limits?: typeof LIMITS;
 };
 
 export type Progress = (done: number, total: number) => void;
@@ -40,13 +53,32 @@ export type ImportResult = { added: number; skipped: number; paid: number };
 
 const ignoreProgress: Progress = () => undefined;
 
-export const createTransfer = ({ db, today, newId, readPhoto, writePhoto, deletePhoto }: TransferDeps) => {
+/**
+ * Deletes the photos an import recorded and no receipt has; for the start of the app, before the queue runs,
+ * and the end of every import. Never throws: what it could not delete waits for the next time.
+ */
+export const removeUnusedImportFiles = async ({ db, deletePhoto }: Pick<TransferDeps, 'db' | 'deletePhoto'>) => {
+  try {
+    for (const file of await listUnusedImportFiles(db)) {
+      await deletePhoto(file);
+      await forgetImportFile(db, file);
+    }
+    await forgetUsedImportFiles(db);
+  } catch {
+    // Left for the next start.
+  }
+};
+
+export const createTransfer = (deps: TransferDeps) => {
+  const { db, today, newId, readPhoto, writePhoto, limits = LIMITS } = deps;
   const readBackup = async (): Promise<Backup> => ({
     format: BACKUP_FORMAT,
     receipts: (await listStoredReceipts(db)).map(
-      ({ id, takenAt, status, previousStatus, notDuplicate, transcript, categories, files }) => ({
+      ({ id, takenAt, status, previousStatus, error, notDuplicate, transcript, categories, files }) => ({
         id,
         takenAt,
+        status,
+        error,
         confirmed: status === 'done' || previousStatus === 'done',
         notDuplicate,
         transcript,
@@ -61,9 +93,15 @@ export const createTransfer = ({ db, today, newId, readPhoto, writePhoto, delete
   const exportBackup = async (write: (chunk: Uint8Array) => void, onProgress = ignoreProgress) => {
     const backup = await readBackup();
     const names = backup.receipts.flatMap(({ photos }) => photos);
-    if (names.length + 1 > LIMITS.entries) tooBig();
-    const data = strToU8(JSON.stringify(backup));
-    if (data.length > LIMITS.data) tooBig();
+    if (names.length + 1 > limits.entries) tooBig();
+    const text = JSON.stringify(backup);
+    try {
+      parseBackup(text);
+    } catch {
+      throw new Error('The backup would not import');
+    }
+    const data = strToU8(text);
+    if (data.length > limits.data) tooBig();
 
     let failure: Error | null = null;
     const zip = new Zip((error, chunk) => {
@@ -81,7 +119,7 @@ export const createTransfer = ({ db, today, newId, readPhoto, writePhoto, delete
     for (const [index, name] of names.entries()) {
       const bytes = await readPhoto(name);
       total += bytes.length;
-      if (bytes.length > LIMITS.photo || total > LIMITS.total) tooBig();
+      if (bytes.length > limits.photo || total > limits.total) tooBig();
       add(new ZipPassThrough(PHOTO_PREFIX + name), bytes);
       onProgress(index + 1, names.length);
     }
@@ -98,7 +136,7 @@ export const createTransfer = ({ db, today, newId, readPhoto, writePhoto, delete
   /** Checks everything in the file and changes nothing. */
   const inspectBackup = async (source: ZipSource, onProgress = ignoreProgress): Promise<Inspected> => {
     try {
-      const { data, photos } = checkEntries(await readZipEntries(source, LIMITS.entries));
+      const { data, photos } = checkEntries(await readZipEntries(source, limits.entries), limits);
       const backup = parseBackup(strFromU8(await readZipEntry(source, data)));
       checkPhotos(backup, new Set(photos.keys()));
       let done = 0;
@@ -114,71 +152,37 @@ export const createTransfer = ({ db, today, newId, readPhoto, writePhoto, delete
     }
   };
 
-  const writePhotos = async (
-    source: ZipSource,
-    { photos }: Inspected,
-    receipts: BackupReceipt[],
-    written: string[],
-    onProgress: Progress,
-  ): Promise<Map<string, string[]>> => {
-    const total = receipts.reduce((sum, receipt) => sum + receipt.photos.length, 0);
-    const files = new Map<string, string[]>();
-    onProgress(written.length, total);
-    for (const { id, photos: names } of receipts) {
-      const stored: string[] = [];
-      for (const name of names) {
-        const bytes = await readPhotoEntry(source, photos.get(name) ?? notBackup());
-        const file = `${newId()}.jpg`;
-        await writePhoto(file, bytes);
-        written.push(file);
-        stored.push(file);
-        onProgress(written.length, total);
-      }
-      files.set(id, stored);
-    }
-    return files;
-  };
-
-  const deleteAll = async (files: string[]) => {
-    for (const file of files) await deletePhoto(file).catch(() => undefined);
-  };
-
   /**
-   * Writes the photos of the new receipts under new names, then adds the receipts in one transaction.
-   * On any failure it deletes the photos it wrote and the database stays as it was.
+   * Records the new names first, then writes the photos under them, then adds the receipts in one transaction.
+   * On any failure the database stays as it was; the photos no receipt has are deleted, now or at the next start.
    */
   const importBackup = async (
     source: ZipSource,
-    inspected: Inspected,
+    { backup, plan, photos }: Inspected,
     onProgress = ignoreProgress,
   ): Promise<ImportResult> => {
-    const { backup, plan } = inspected;
-    const written: string[] = [];
+    const named = plan.added.map((receipt) => ({ receipt, files: receipt.photos.map(() => `${newId()}.jpg`) }));
+    const total = named.reduce((sum, { files }) => sum + files.length, 0);
+    await recordImportFiles(db, named.flatMap(({ files }) => files));
     try {
-      const files = await writePhotos(source, inspected, plan.added, written, onProgress);
+      let done = 0;
+      onProgress(done, total);
+      for (const { receipt, files } of named) {
+        for (const [index, file] of files.entries()) {
+          await writePhoto(file, await readPhotoEntry(source, photos.get(receipt.photos[index]) ?? notBackup()));
+          onProgress((done += 1), total);
+        }
+      }
       const day = today();
-      const added = new Set(
-        await insertReceipts(
-          db,
-          plan.added.map((receipt) => ({
-            ...receipt,
-            ...importedStatus(receipt, day),
-            files: files.get(receipt.id) ?? [],
-          })),
-          backup.categoryMap,
-        ),
-      );
-      await deleteAll(plan.added.filter(({ id }) => !added.has(id)).flatMap(({ id }) => files.get(id) ?? []));
-      const receipts = plan.added.filter(({ id }) => added.has(id));
-      return {
-        added: receipts.length,
-        skipped: plan.receipts - receipts.length,
-        paid: receipts.filter(({ transcript }) => transcript === null).length,
-      };
+      const receipts = named.map(({ receipt, files }) => ({ ...receipt, ...importedStatus(receipt, day), files }));
+      const added = new Set(await insertReceipts(db, receipts, backup.categoryMap));
+      const kept = plan.added.filter(({ id }) => added.has(id));
+      return { added: kept.length, skipped: plan.receipts - kept.length, paid: kept.filter(isPaid).length };
     } catch (error) {
-      await deleteAll(written);
       if (error instanceof ZipError) notBackup();
       throw error;
+    } finally {
+      await removeUnusedImportFiles(deps);
     }
   };
 

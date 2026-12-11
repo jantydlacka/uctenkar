@@ -16,14 +16,16 @@ import {
   listMonths,
   monthOverview,
   notDuplicate,
+  requestRetry,
   saveFailure,
   saveTranscript,
 } from '../data/receipts';
 import { openTestDb } from '../data/test-db';
 import { validate } from '../core/validate';
-import { BackupError } from './backup';
-import { createTransfer } from './transfer';
-import { memorySource } from './zip';
+import { BackupError, checkEntries, LIMITS } from './backup';
+import { createTransfer, removeUnusedImportFiles } from './transfer';
+import type { TransferDeps } from './transfer';
+import { memorySource, readZipEntries } from './zip';
 
 const jpeg = (mark: number) => new Uint8Array([0xff, 0xd8, 0xff, mark, 0xff, 0xd9]);
 
@@ -50,17 +52,12 @@ const photoStore = () => {
 const indexOfPhoto = (zip: Uint8Array): number =>
   zip.findIndex((byte, i) => byte === 0xff && zip[i + 1] === 0xd8 && zip[i + 2] === 0xff);
 
-const setUp = async (db?: Db) => {
+const setUp = async (limits = LIMITS) => {
   const photos = photoStore();
-  const database = db ?? (await openTestDb());
+  const db = await openTestDb();
   let next = 0;
-  const transfer = createTransfer({
-    db: database,
-    today: () => TODAY,
-    newId: () => `new-${(next += 1)}`,
-    ...photos,
-  });
-  return { db: database, photos, transfer };
+  const deps: TransferDeps = { db, today: () => TODAY, newId: () => `new-${(next += 1)}`, limits, ...photos };
+  return { db, photos, deps, transfer: createTransfer(deps) };
 };
 
 type App = Awaited<ReturnType<typeof setUp>>;
@@ -105,6 +102,7 @@ const snapshot = async (db: Db) => ({
   photos: await db.all('SELECT * FROM photo ORDER BY receipt_id, position'),
   items: await db.all('SELECT * FROM item ORDER BY receipt_id, position'),
   categoryMap: await db.all('SELECT * FROM category_map ORDER BY name'),
+  importFiles: await db.all('SELECT * FROM import_file'),
 });
 
 const dataOf = (zip: Uint8Array) => JSON.parse(strFromU8(unzipSync(zip)['data.json']));
@@ -192,7 +190,7 @@ describe('export and import', () => {
     expect(Object.keys(data).sort()).toEqual(['categoryMap', 'format', 'receipts']);
     for (const receipt of data.receipts) {
       expect(Object.keys(receipt).sort()).toEqual(
-        ['categories', 'confirmed', 'id', 'notDuplicate', 'photos', 'takenAt', 'transcript'].sort(),
+        ['categories', 'confirmed', 'error', 'id', 'notDuplicate', 'photos', 'status', 'takenAt', 'transcript'].sort(),
       );
     }
     expect(Object.keys(unzipSync(zip)).every((name) => name === 'data.json' || name.startsWith('photos/'))).toBe(true);
@@ -211,7 +209,7 @@ describe('export and import', () => {
     const before = await snapshot(target.db);
     const files = new Map(target.photos.files);
     const second = await imported(target, zip);
-    expect(first).toEqual({ added: 9, skipped: 0, paid: 2 });
+    expect(first).toEqual({ added: 9, skipped: 0, paid: 1 });
     expect(second).toEqual({ added: 0, skipped: 9, paid: 0 });
     expect(await snapshot(target.db)).toEqual(before);
     expect(target.photos.files).toEqual(files);
@@ -239,18 +237,67 @@ describe('export and import', () => {
     expect((await monthOverview(target.db, '2026-03')).total).toBe(3000);
   });
 
-  it('makes a receipt without a transcript wait for the queue and counts it as paid', async () => {
+  it('makes a receipt without a transcript that waited or was being sent wait for the queue, as paid', async () => {
     const source = await setUp();
-    await photographed(source, 'a', null);
-    await photographed(source, 'b', null);
+    await photographed(source, 'waiting', null, '2026-03-14T10:00:00');
+    await photographed(source, 'sending', null, '2026-03-14T09:00:00');
+    await claimNext(source.db, []);
+    const target = await setUp();
+    const zip = await exported(source);
+    expect(dataOf(zip).receipts.map(({ status }: { status: string }) => status)).toEqual(['pending', 'processing']);
+    expect((await target.transfer.inspectBackup(memorySource(zip))).plan.paid).toBe(2);
+    expect(await imported(target, zip)).toEqual({ added: 2, skipped: 0, paid: 2 });
+    expect((await getReceipt(target.db, 'waiting'))?.status).toBe('pending');
+    expect((await getReceipt(target.db, 'sending'))?.status).toBe('pending');
+  });
+
+  it('keeps a failed receipt without a transcript failed, with its message and photos, and never pays for it', async () => {
+    const source = await setUp();
+    await photographed(source, 'failed', null);
+    await claimNext(source.db, []);
+    await saveFailure(source.db, 'failed', 'Not a receipt', 'permanent');
+    const target = await setUp();
+    const zip = await exported(source);
+    expect((await target.transfer.inspectBackup(memorySource(zip))).plan.paid).toBe(0);
+    expect(await imported(target, zip)).toEqual({ added: 1, skipped: 0, paid: 0 });
+    const receipt = await getReceipt(target.db, 'failed');
+    expect(receipt).toMatchObject({ status: 'error', error: 'Not a receipt' });
+    expect(receipt?.files.map((file) => target.photos.files.get(file))).toEqual([jpeg(1), jpeg(2)]);
+  });
+
+  it('keeps the message of a failed retry of a transcribed receipt', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt());
+    await requestRetry(source.db, 'a');
     await claimNext(source.db, []);
     await saveFailure(source.db, 'a', 'Not a receipt', 'permanent');
     const target = await setUp();
+    await imported(target, await exported(source));
+    expect(await getReceipt(target.db, 'a')).toMatchObject({ status: 'done', error: 'Not a receipt' });
+  });
+
+  it('never sends a transcribed receipt again on its own, even one waiting for a retry', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt());
+    await requestRetry(source.db, 'a');
+    const target = await setUp();
     const zip = await exported(source);
-    expect((await target.transfer.inspectBackup(memorySource(zip))).plan.paid).toBe(2);
-    expect(await imported(target, zip)).toEqual({ added: 2, skipped: 0, paid: 2 });
-    expect((await getReceipt(target.db, 'a'))?.status).toBe('pending');
-    expect((await getReceipt(target.db, 'b'))?.status).toBe('pending');
+    expect(dataOf(zip).receipts[0].status).toBe('pending');
+    expect(await imported(target, zip)).toEqual({ added: 1, skipped: 0, paid: 0 });
+    expect((await getReceipt(target.db, 'a'))?.status).toBe('done');
+  });
+
+  it('keeps a confirmation of a receipt that waits for a retry', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt({ celkem: '31.00', k_uhrade: '31.00' }));
+    await source.db.run('UPDATE item SET halere = 3100');
+    await confirmReview(source.db, 'a');
+    await requestRetry(source.db, 'a');
+    const target = await setUp();
+    const zip = await exported(source);
+    expect(dataOf(zip).receipts[0]).toMatchObject({ status: 'pending', confirmed: true });
+    await imported(target, zip);
+    expect((await getReceipt(target.db, 'a'))?.status).toBe('done');
   });
 
   it('keeps a review the user confirmed', async () => {
@@ -288,6 +335,62 @@ describe('export and import', () => {
     ]);
   });
 
+  it('refuses to export more entries than the import takes', async () => {
+    const source = await setUp({ ...LIMITS, entries: 2 });
+    await photographed(source, 'a', makeReceipt());
+    await expect(exported(source)).rejects.toThrow('Záloha je příliš velká.');
+    const fits = await setUp({ ...LIMITS, entries: 3 });
+    await photographed(fits, 'a', makeReceipt());
+    await expect(exported(fits)).resolves.toBeDefined();
+  });
+
+  it('refuses to export a data.json bigger than the import takes', async () => {
+    const size = async (limits = LIMITS) => {
+      const app = await setUp(limits);
+      await photographed(app, 'a', makeReceipt());
+      return app;
+    };
+    const data = unzipSync(await exported(await size()))['data.json'].length;
+    await expect(exported(await size({ ...LIMITS, data: data - 1 }))).rejects.toThrow('Záloha je příliš velká.');
+    await expect(exported(await size({ ...LIMITS, data }))).resolves.toBeDefined();
+  });
+
+  it('refuses to export more in total than the import takes', async () => {
+    const size = async (limits = LIMITS) => {
+      const app = await setUp(limits);
+      await photographed(app, 'a', makeReceipt());
+      return app;
+    };
+    const total = Object.values(unzipSync(await exported(await size()))).reduce((sum, bytes) => sum + bytes.length, 0);
+    await expect(exported(await size({ ...LIMITS, total: total - 1 }))).rejects.toThrow('Záloha je příliš velká.');
+    await expect(exported(await size({ ...LIMITS, total }))).resolves.toBeDefined();
+  });
+
+  it('refuses to export data its own import would refuse, before writing anything', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt());
+    await source.db.run("UPDATE item SET category = 'kosmetika'");
+    const write = jest.fn();
+    const failure = source.transfer.exportBackup(write);
+    await expect(failure).rejects.toThrow(Error);
+    await expect(failure).rejects.not.toThrow(BackupError);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('a second import works after the first one', async () => {
+    const one = await setUp();
+    await photographed(one, 'a', makeReceipt());
+    const two = await setUp();
+    await photographed(two, 'b', makeReceipt({ doklad: '2' }));
+    const target = await setUp();
+    expect(await imported(target, await exported(one))).toEqual({ added: 1, skipped: 0, paid: 0 });
+    expect(await imported(target, await exported(two))).toEqual({ added: 1, skipped: 0, paid: 0 });
+    expect((await target.db.all('SELECT id FROM receipt ORDER BY seq')).map((row) => row)).toEqual([
+      { id: 'a' },
+      { id: 'b' },
+    ]);
+  });
+
   it('refuses to export a photo the import would refuse', async () => {
     const source = await setUp();
     await photographed(source, 'a', makeReceipt());
@@ -317,8 +420,9 @@ describe('a backup that cannot be imported', () => {
   };
 
   const refused = async (broken: Uint8Array, message = 'Soubor není záloha Útratníku nebo je poškozený.') => {
-    await expect(imported(target, broken)).rejects.toThrow(message);
+    await expect(target.transfer.inspectBackup(memorySource(broken))).rejects.toThrow(message);
     await expect(imported(target, broken)).rejects.toThrow(BackupError);
+    expect(target.photos.writePhoto).not.toHaveBeenCalled();
     await expectNothingChanged();
   };
 
@@ -375,13 +479,7 @@ describe('a backup that cannot be imported', () => {
           }),
         ),
     };
-    let next = 0;
-    const transfer = createTransfer({
-      db: failing,
-      today: () => TODAY,
-      newId: () => `new-${(next += 1)}`,
-      ...target.photos,
-    });
+    const transfer = createTransfer({ ...target.deps, db: failing });
     const source = memorySource(zip);
     await expect(transfer.importBackup(source, await transfer.inspectBackup(source))).rejects.toThrow('disk full');
     expect(target.photos.writePhoto).toHaveBeenCalledTimes(4);
@@ -401,6 +499,31 @@ describe('a backup that cannot be imported', () => {
     await expectNothingChanged();
   });
 
+  it('deletes a photo whose write failed after the file was created', async () => {
+    target.photos.writePhoto.mockImplementationOnce(async (name, bytes) => {
+      target.photos.files.set(name, bytes.subarray(0, 2));
+      throw new Error('disk full');
+    });
+    const source = memorySource(zip);
+    await expect(target.transfer.importBackup(source, await target.transfer.inspectBackup(source))).rejects.toThrow(
+      'disk full',
+    );
+    await expectNothingChanged();
+  });
+
+  it('checks again that a photo is a JPEG when it writes it', async () => {
+    const inspected = await target.transfer.inspectBackup(memorySource(zip));
+    const changed = rezip(zip, (files) => {
+      const photo = files['photos/a-1.jpg'];
+      files['photos/a-1.jpg'] = photo.map((byte, index) => (index === 0 ? 0x00 : byte));
+    });
+    const { photos } = checkEntries(await readZipEntries(memorySource(changed), LIMITS.entries));
+    await expect(target.transfer.importBackup(memorySource(changed), { ...inspected, photos })).rejects.toThrow(
+      'Soubor není záloha Útratníku nebo je poškozený.',
+    );
+    await expectNothingChanged();
+  });
+
   it('skips a receipt added since the check and deletes its photos', async () => {
     const source = memorySource(zip);
     const inspected = await target.transfer.inspectBackup(source);
@@ -408,5 +531,69 @@ describe('a backup that cannot be imported', () => {
     const files = [...target.photos.files.keys()];
     expect(await target.transfer.importBackup(source, inspected)).toEqual({ added: 1, skipped: 1, paid: 1 });
     expect([...target.photos.files.keys()]).toEqual([...files, 'new-3.jpg', 'new-4.jpg']);
+  });
+});
+
+describe('an import cut off at any step', () => {
+  it('leaves, after the next start, exactly the photos the receipts name', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt());
+    await photographed(source, 'b', makeReceipt({ doklad: '2' }));
+    const zip = await exported(source);
+    let completed = false;
+    let step = 0;
+    while (!completed) {
+      step += 1;
+      const target = await setUp();
+      await photographed(target, 'mine', makeReceipt({ doklad: '5' }));
+      const inspected = await target.transfer.inspectBackup(memorySource(zip));
+      // Added since the check, so the import skips it and deletes the photos it wrote for it.
+      await photographed(target, 'a', null);
+      // A step that never ends stands for the app being killed there: nothing after it runs, no catch either.
+      let reach: () => void = () => undefined;
+      const killed = new Promise<'killed'>((resolve) => (reach = () => resolve('killed')));
+      let effects = 0;
+      const killsHere = () => (effects += 1) === step;
+      const hang = <T,>(): Promise<T> => {
+        reach();
+        return new Promise<T>(() => undefined);
+      };
+      const db: Db = {
+        ...target.db,
+        tx: async (fn) => {
+          if (killsHere()) return hang();
+          const result = await target.db.tx(fn);
+          return killsHere() ? hang() : result;
+        },
+        run: async (sql, params) => (killsHere() ? hang() : target.db.run(sql, params)),
+        all: async <T,>(sql: string, params?: (string | number | null)[]) =>
+          killsHere() ? hang<T[]>() : target.db.all<T>(sql, params),
+      };
+      const transfer = createTransfer({
+        ...target.deps,
+        db,
+        writePhoto: async (name, bytes) => {
+          if (!killsHere()) return target.photos.writePhoto(name, bytes);
+          target.photos.files.set(name, bytes.subarray(0, 2));
+          return hang();
+        },
+        deletePhoto: async (name) => (killsHere() ? hang() : target.photos.deletePhoto(name)),
+      });
+      const outcome = await Promise.race([
+        transfer.importBackup(memorySource(zip), inspected).then(() => 'done' as const),
+        killed,
+      ]);
+      completed = outcome === 'done';
+
+      await removeUnusedImportFiles(target.deps);
+      const named = await target.db.all<{ file: string }>('SELECT file FROM photo ORDER BY file');
+      expect([...target.photos.files.keys()].sort()).toEqual(named.map(({ file }) => file));
+      for (const id of ['a', 'b']) {
+        const files = (await getReceipt(target.db, id))?.files ?? [];
+        expect(files.map((file) => target.photos.files.get(file))).toEqual(files.length ? [jpeg(1), jpeg(2)] : []);
+      }
+      expect(await target.db.all('SELECT file FROM import_file')).toEqual([]);
+    }
+    expect(step).toBeGreaterThan(10);
   });
 });

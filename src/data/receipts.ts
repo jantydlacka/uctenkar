@@ -1,6 +1,6 @@
 import { findDuplicates } from '../core/duplicates';
 import type { DuplicateKeys } from '../core/duplicates';
-import { parseDecimal, toHalere } from '../core/money';
+import { parseDecimal, readHalere, toHalere } from '../core/money';
 import { buildOverview, monthOf } from '../core/overview';
 import type { ItemAmount, Overview, ReceiptRow } from '../core/overview';
 import { afterFailure, isCountable, isCounted, statusOf } from '../core/status';
@@ -174,11 +174,6 @@ export const recomputeDuplicates = (db: Db): Promise<void> =>
   });
 
 const readScaled = (text: string | null): bigint | null => (text === null ? null : parseDecimal(text));
-
-const readHalere = (text: string | null): number | null => {
-  const scaled = readScaled(text);
-  return scaled === null ? null : toHalere(scaled);
-};
 
 /** After the discounts of the line; null = unreadable. */
 export const itemHalere = (item: TranscriptItem): number | null => {

@@ -8,9 +8,10 @@ import { localDate } from '../core/localTime';
 import { once } from '../core/once';
 import { openDb } from '../data/expo-db';
 import { resetInterrupted } from '../data/receipts';
+import { removeUnusedImportFiles } from '../transfer/transfer';
 import { createCamera } from './camera';
 import { launch, listCameraFiles, marker, readCameraFile, removeCameraFile } from './expo-camera';
-import { deletePhoto, photoUri, readPhoto, shrinkPhoto, storePhoto } from './expo-photos';
+import { deletePhoto, photoUri, readPhoto, removePhotoFile, shrinkPhoto, storePhoto } from './expo-photos';
 import { createQueue } from './queue';
 import { createWake } from './wake';
 
@@ -22,6 +23,7 @@ const KEEP_AWAKE_TAG = 'queue';
 /** Everything the screens need; they call `wake` at the start and on every return to the foreground. */
 export const openApp = once(async () => {
   const db = await openDb();
+  await removeUnusedImportFiles({ db, deletePhoto: removePhotoFile });
   const { run, subscribe } = createQueue({
     db,
     readPhoto,

@@ -1,5 +1,7 @@
 import { CATEGORIES } from '../core/categories';
-import { statusOf } from '../core/status';
+import { readHalere } from '../core/money';
+import { isCountable, statusOf } from '../core/status';
+import type { Status } from '../core/status';
 import { isObject } from '../core/transcript';
 import type { Transcript, TranscriptItem } from '../core/transcript';
 import { validate } from '../core/validate';
@@ -15,13 +17,16 @@ export const PHOTO_PREFIX = 'photos/';
 const MB = 1024 * 1024;
 
 /** Also bounds what an export may write, so that every export can be imported. */
-export const LIMITS = { entries: 10_000, data: 64 * MB, photo: 30 * MB, total: 1024 * MB };
+export const LIMITS = { entries: 10_000, data: 16 * MB, photo: 30 * MB, total: 1024 * MB };
 
 export type BackupReceipt = {
   id: string;
   /** Local time without a zone, as in the database. */
   takenAt: string;
-  /** Accepted as done; a review found again on import does not undo it. */
+  status: Exclude<Status, 'draft'>;
+  /** Why the last transcription failed. */
+  error: string | null;
+  /** Accepted as done; a review found again on import does not undo it if the amount can be counted. */
   confirmed: boolean;
   notDuplicate: boolean;
   transcript: Transcript | null;
@@ -52,11 +57,19 @@ export const tooBig = (): never => {
 };
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const TAKEN_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+const TAKEN_AT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/;
+const STATUSES: readonly unknown[] = ['done', 'review', 'pending', 'processing', 'error'];
 // A plain file name: no directories, no `..`, nothing a file system could read differently.
 const PHOTO_NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.jpe?g$/i;
 const MAX_NAME = 100;
 const ITEM_TYPES: readonly unknown[] = ['zbozi', 'zaloha', 'sleva', 'storno'];
+
+const isLocalDateTime = (value: unknown): boolean => {
+  const parts = typeof value === 'string' ? TAKEN_AT.exec(value) : null;
+  if (parts === null) return false;
+  const [year, month, day, hour, minute, second] = parts.slice(1).map(Number);
+  return new Date(Date.UTC(year, month - 1, day, hour, minute, second)).toISOString().slice(0, 19) === value;
+};
 
 const isPhotoName = (name: string): boolean => name.length <= MAX_NAME && PHOTO_NAME.test(name);
 
@@ -64,7 +77,7 @@ export const startsLikeJpeg = (bytes: Uint8Array): boolean =>
   bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
 
 /** Splits the entries of the ZIP; refuses any other entry and declared sizes over the limits. */
-export const checkEntries = <E extends { name: string; size: number }>(entries: E[]) => {
+export const checkEntries = <E extends { name: string; size: number }>(entries: E[], limits = LIMITS) => {
   let data: E | undefined;
   const photos = new Map<string, E>();
   let total = 0;
@@ -73,10 +86,10 @@ export const checkEntries = <E extends { name: string; size: number }>(entries: 
     if (entry.name === DATA_ENTRY) data = entry;
     else if (photo !== null && isPhotoName(photo)) photos.set(photo, entry);
     else notBackup();
-    if (entry.size > (photo === null ? LIMITS.data : LIMITS.photo)) tooBig();
+    if (entry.size > (photo === null ? limits.data : limits.photo)) tooBig();
     total += entry.size;
   }
-  if (total > LIMITS.total) tooBig();
+  if (total > limits.total) tooBig();
   return { data: data ?? notBackup(), photos };
 };
 
@@ -132,7 +145,9 @@ const isTranscript = (value: unknown): value is Transcript =>
 const isReceipt = (value: unknown): value is BackupReceipt =>
   has(value, {
     id: (id) => typeof id === 'string' && ID.test(id),
-    takenAt: (takenAt) => typeof takenAt === 'string' && TAKEN_AT.test(takenAt),
+    takenAt: isLocalDateTime,
+    status: (status) => STATUSES.includes(status),
+    error: isText,
     confirmed: (flag) => typeof flag === 'boolean',
     notDuplicate: (flag) => typeof flag === 'boolean',
     transcript: (transcript) => transcript === null || isTranscript(transcript),
@@ -178,23 +193,30 @@ export type ImportPlan = {
   paid: number;
 };
 
+/** Sent by the queue after the import. */
+export const isPaid = ({ transcript, status }: BackupReceipt): boolean => transcript === null && status !== 'error';
+
 export const planImport = (backup: Backup, existing: Set<string>): ImportPlan => {
   const added = backup.receipts.filter(({ id }) => !existing.has(id));
   return {
     receipts: backup.receipts.length,
     added,
     skipped: backup.receipts.length - added.length,
-    paid: added.filter(({ transcript }) => transcript === null).length,
+    paid: added.filter(isPaid).length,
   };
 };
 
-/** `today` is the local date. */
+type ImportedStatus =
+  | { status: 'pending' | 'error'; validation: null; error: string | null }
+  | { status: 'done' | 'review'; validation: ValidateResult; error: string | null };
+
+/** `today` is the local date. A transcribed receipt is never sent again on its own. */
 export const importedStatus = (
-  { transcript, confirmed }: BackupReceipt,
+  { transcript, status, error, confirmed }: BackupReceipt,
   today: string,
-): { status: 'pending'; validation: null } | { status: 'done' | 'review'; validation: ValidateResult } => {
-  if (transcript === null) return { status: 'pending', validation: null };
+): ImportedStatus => {
+  if (transcript === null) return { status: status === 'error' ? 'error' : 'pending', validation: null, error };
   const validation = validate(transcript, today);
-  const status = statusOf(transcript, validation);
-  return { status: confirmed ? 'done' : status, validation };
+  const countable = isCountable({ totalHalere: readHalere(transcript.celkem), currency: transcript.mena });
+  return { status: confirmed && countable ? 'done' : statusOf(transcript, validation), validation, error };
 };

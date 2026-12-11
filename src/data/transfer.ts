@@ -7,8 +7,10 @@ import { itemHalere, recomputeDuplicates, SET_TRANSCRIPT, transcriptValues } fro
 export type StoredReceipt = {
   id: string;
   takenAt: string;
-  status: Status;
+  /** Drafts are never listed. */
+  status: Exclude<Status, 'draft'>;
   previousStatus: Status | null;
+  error: string | null;
   notDuplicate: boolean;
   transcript: Transcript | null;
   /** Of the items, in their order. */
@@ -28,12 +30,13 @@ export const listStoredReceipts = (db: Db): Promise<StoredReceipt[]> =>
     const rows = await inside.all<{
       id: string;
       takenAt: string;
-      status: Status;
+      status: Exclude<Status, 'draft'>;
       previousStatus: Status | null;
+      error: string | null;
       notDuplicate: number;
       transcript: string | null;
     }>(
-      `SELECT id, taken_at AS takenAt, status, previous_status AS previousStatus,
+      `SELECT id, taken_at AS takenAt, status, previous_status AS previousStatus, error,
          not_duplicate AS notDuplicate, transcript
        FROM receipt WHERE status <> 'draft' ORDER BY seq`,
     );
@@ -61,11 +64,12 @@ export const listReceiptIds = async (db: Db): Promise<Set<string>> =>
   new Set(valuesOf(await db.all('SELECT id AS value FROM receipt')));
 
 const insert = async (inside: Db, receipt: NewReceipt): Promise<void> => {
-  const { id, takenAt, status, notDuplicate, transcript, validation, categories, files } = receipt;
-  await inside.run('INSERT INTO receipt (id, status, taken_at, not_duplicate) VALUES (?, ?, ?, ?)', [
+  const { id, takenAt, status, error, notDuplicate, transcript, validation, categories, files } = receipt;
+  await inside.run('INSERT INTO receipt (id, status, taken_at, error, not_duplicate) VALUES (?, ?, ?, ?, ?)', [
     id,
     status,
     takenAt,
+    error,
     notDuplicate ? 1 : 0,
   ]);
   for (const [index, file] of files.entries()) {
@@ -103,3 +107,22 @@ export const insertReceipts = (db: Db, receipts: NewReceipt[], categoryMap: Cate
     await recomputeDuplicates(inside);
     return added.map(({ id }) => id);
   });
+
+/** Before any of the files is created, so that an interrupted import leaves nothing unknown behind. */
+export const recordImportFiles = (db: Db, files: string[]): Promise<void> =>
+  db.tx(async (inside) => {
+    for (const file of files) await inside.run('INSERT INTO import_file (file) VALUES (?)', [file]);
+  });
+
+/** Recorded files no receipt has; a referenced one is never listed. */
+export const listUnusedImportFiles = async (db: Db): Promise<string[]> =>
+  valuesOf(
+    await db.all('SELECT file AS value FROM import_file WHERE file NOT IN (SELECT file FROM photo) ORDER BY file'),
+  );
+
+/** Only once the file is gone. */
+export const forgetImportFile = (db: Db, file: string): Promise<void> =>
+  db.run('DELETE FROM import_file WHERE file = ?', [file]);
+
+export const forgetUsedImportFiles = (db: Db): Promise<void> =>
+  db.run('DELETE FROM import_file WHERE file IN (SELECT file FROM photo)');

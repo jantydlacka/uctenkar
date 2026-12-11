@@ -1,17 +1,18 @@
 import { getDocumentAsync } from 'expo-document-picker';
-import { File, FileMode, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { FileHandle } from 'expo-file-system';
 import { uuid } from 'expo-modules-core';
 import { shareAsync } from 'expo-sharing';
 
 import { localDate } from '../core/localTime';
 import type { Db } from '../data/db';
-import { createPhotoDirectory, deletePhoto, photoFile } from '../queue/expo-photos';
+import { createPhotoDirectory, photoFile, removePhotoFile } from '../queue/expo-photos';
 import type { Backups } from '../screens/session';
 import { createTransfer } from './transfer';
 import type { ZipSource } from './zip';
 
 const ZIP_TYPES = ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'];
+const EXPORT_PREFIX = 'utratnik-zaloha-';
 
 const sourceOf = (handle: FileHandle): ZipSource => ({
   size: handle.size ?? 0,
@@ -29,6 +30,16 @@ const quietly = (action: () => void) => {
   }
 };
 
+/** The share sheet may still read the last one, so they go only when a new export starts. */
+const removeOldExports = () =>
+  quietly(() => {
+    for (const entry of new Directory(Paths.cache).list()) {
+      if (entry instanceof File && entry.name.startsWith(EXPORT_PREFIX) && entry.name.endsWith('.zip')) {
+        quietly(() => entry.delete());
+      }
+    }
+  });
+
 export const createBackups = (db: Db): Backups => {
   const transfer = createTransfer({
     db,
@@ -41,13 +52,13 @@ export const createBackups = (db: Db): Backups => {
       file.create();
       file.write(bytes);
     },
-    deletePhoto,
+    deletePhoto: removePhotoFile,
   });
 
   return {
     exportBackup: async (onProgress) => {
-      const file = new File(Paths.cache, `utratnik-zaloha-${localDate(new Date())}.zip`);
-      quietly(() => file.delete());
+      removeOldExports();
+      const file = new File(Paths.cache, `${EXPORT_PREFIX}${localDate(new Date())}.zip`);
       file.create();
       const handle = file.open(FileMode.WriteOnly);
       let receipts: number;
@@ -67,12 +78,13 @@ export const createBackups = (db: Db): Backups => {
       const picked = await getDocumentAsync({ type: ZIP_TYPES, copyToCacheDirectory: true });
       if (picked.canceled) return null;
       const file = new File(picked.assets[0].uri);
-      const handle = file.open(FileMode.ReadOnly);
+      let handle: FileHandle | null = null;
       const discard = () => {
-        quietly(() => handle.close());
+        quietly(() => handle?.close());
         quietly(() => file.delete());
       };
       try {
+        handle = file.open(FileMode.ReadOnly);
         const source = sourceOf(handle);
         const inspected = await transfer.inspectBackup(source, onProgress);
         return {

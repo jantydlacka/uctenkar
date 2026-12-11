@@ -12,7 +12,7 @@ import { NewerDataError } from '../data/schema';
 import { openTestDb } from '../data/test-db';
 import type { Photographed } from '../queue/camera';
 import type { WakeReport } from '../queue/wake';
-import type { ImportPlan } from '../transfer/backup';
+import { makePlan } from '../transfer/testBackup';
 import type { Progress } from '../transfer/transfer';
 import { DetailScreen } from './DetailScreen';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -707,7 +707,7 @@ describe('settings', () => {
 
   it('imports only after the user saw what will happen', async () => {
     const importIt = jest.fn(async () => ({ added: 2, skipped: 1, paid: 1 }));
-    const plan = { receipts: 3, added: [{}, {}], skipped: 1, paid: 1 } as unknown as ImportPlan;
+    const plan = makePlan({ fresh: 2, paid: 1, skipped: 1 });
     backups.chooseBackup.mockResolvedValue({ plan, importIt, discard: jest.fn() });
     await show(<SettingsScreen />);
     await press('Importovat');
@@ -725,7 +725,7 @@ describe('settings', () => {
 
   it('lets the user cancel the import', async () => {
     const discard = jest.fn();
-    const plan = { receipts: 1, added: [{}], skipped: 0, paid: 0 } as unknown as ImportPlan;
+    const plan = makePlan({ fresh: 1 });
     backups.chooseBackup.mockResolvedValue({ plan, importIt: jest.fn(), discard });
     await show(<SettingsScreen />);
     await press('Importovat');

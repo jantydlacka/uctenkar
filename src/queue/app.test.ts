@@ -161,6 +161,16 @@ describe('openApp', () => {
     expect(await openApp()).toBe(await openApp());
   });
 
+  it('deletes at the start the photos an interrupted import left, and keeps those a receipt has', async () => {
+    await addPending();
+    await db.run("INSERT INTO import_file (file) VALUES ('a.jpg'), ('left.jpg'), ('never-written.jpg')");
+    mockDisk.set('documents/photos/left.jpg', JPEG);
+    await (await loadApp())();
+    expect([...mockDisk.keys()]).toEqual([PHOTO]);
+    expect(await db.all('SELECT file FROM import_file')).toEqual([]);
+    expect(mockTranscribe).not.toHaveBeenCalled();
+  });
+
   it('resets a receipt interrupted before the start', async () => {
     await addPending();
     await claimNext(db, []);

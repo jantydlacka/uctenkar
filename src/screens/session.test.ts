@@ -8,6 +8,7 @@ import type { WakeReport } from '../queue/wake';
 import type { QueueState } from '../queue/queue';
 import { BackupError } from '../transfer/backup';
 import type { ImportPlan } from '../transfer/backup';
+import { makePlan } from '../transfer/testBackup';
 import type { ImportResult, Progress } from '../transfer/transfer';
 import { createSession } from './session';
 import type { ChosenBackup } from './session';
@@ -546,9 +547,8 @@ describe('key', () => {
 });
 
 describe('backup', () => {
-  const plan = (patch: Partial<ImportPlan> = {}): ImportPlan => ({ receipts: 3, added: [], skipped: 1, paid: 1, ...patch });
-  const twoNew = () => plan({ added: [{} as ImportPlan['added'][number], {} as ImportPlan['added'][number]] });
-  const chosen = (chosenPlan = twoNew()) => ({
+  const twoNew = () => makePlan({ fresh: 2, paid: 1, skipped: 1 });
+  const chosen = (chosenPlan: ImportPlan = twoNew()) => ({
     plan: chosenPlan,
     importIt: jest.fn<Promise<ImportResult>, [Progress]>().mockResolvedValue({ added: 2, skipped: 1, paid: 1 }),
     discard: jest.fn(),
@@ -621,7 +621,7 @@ describe('backup', () => {
 
   it('does not ask when nothing is new', async () => {
     const { app, backups, session } = setUp();
-    const backup = chosen(plan({ skipped: 3, paid: 0 }));
+    const backup = chosen(makePlan({ fresh: 0, skipped: 3 }));
     backups.chooseBackup.mockResolvedValue(backup);
     await session.chooseBackup();
     expect(backup.discard).toHaveBeenCalledTimes(1);
@@ -687,5 +687,46 @@ describe('backup', () => {
     await session.chooseBackup();
     expect(backups.exportBackup).not.toHaveBeenCalled();
     expect(backups.chooseBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that it loads the file while the picker copies it', async () => {
+    const { backups, session } = setUp();
+    backups.chooseBackup.mockImplementation(async () => {
+      expect(session.getState().transfer).toEqual({ busy: true, plan: null, text: 'Načítám soubor…' });
+      return null;
+    });
+    await session.chooseBackup();
+    expect(backups.chooseBackup).toHaveBeenCalledTimes(1);
+    expect(session.getState().transfer).toEqual({ busy: false, plan: null, text: null });
+  });
+
+  it('imports a second file after the first one', async () => {
+    const { backups, session } = setUp();
+    const first = chosen();
+    const second = chosen(makePlan({ fresh: 1 }));
+    backups.chooseBackup.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    await session.chooseBackup();
+    await session.confirmImport();
+    await session.chooseBackup();
+    expect(session.getState().transfer).toMatchObject({ busy: false, plan: second.plan });
+    await session.confirmImport();
+    expect(first.importIt).toHaveBeenCalledTimes(1);
+    expect(second.importIt).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot cancel an import that runs', async () => {
+    const { backups, session } = setUp();
+    const backup = chosen();
+    const importing = deferred<ImportResult>();
+    backup.importIt.mockReturnValue(importing.promise);
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    const done = session.confirmImport();
+    session.cancelImport();
+    expect(backup.discard).not.toHaveBeenCalled();
+    expect(session.getState().transfer).toMatchObject({ busy: true, text: 'Importuji…' });
+    importing.resolve({ added: 2, skipped: 1, paid: 0 });
+    await done;
+    expect(session.getState().transfer.text).toBe('Import je hotový. Přidáno: 2. Přeskočeno, už v aplikaci: 1.');
   });
 });

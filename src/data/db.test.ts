@@ -81,6 +81,17 @@ describe('migrate', () => {
     expect(await db.all('SELECT id FROM receipt')).toEqual([{ id: 'a' }]);
   });
 
+  it('adds the list of files being imported to a database of the first version', async () => {
+    const db = openEmptyTestDb();
+    await db.run('CREATE TABLE receipt (id TEXT)');
+    await db.run("INSERT INTO receipt (id) VALUES ('a')");
+    await db.run('PRAGMA user_version = 1');
+    await migrate(db);
+    expect(await version(db)).toBe(2);
+    expect(await db.all('SELECT id FROM receipt')).toEqual([{ id: 'a' }]);
+    expect(await db.all('SELECT file FROM import_file')).toEqual([]);
+  });
+
   it('refuses a database from a newer app and does not touch it', async () => {
     const db = openEmptyTestDb();
     await db.run(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);

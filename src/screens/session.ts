@@ -72,6 +72,8 @@ const RESCUED =
 
 const EXPORT_FAILED = 'Zálohu se nepodařilo vytvořit.';
 const IMPORT_FAILED = 'Import se nepodařil. Data v aplikaci zůstala beze změny.';
+// The picker copies the file before it returns.
+const LOADING = 'Načítám soubor…';
 const NOTHING_NEW = 'Všechny účtenky ze zálohy už v aplikaci jsou. Nic se nepřidalo.';
 
 const progressText = (doing: string, done: number, total: number): string =>
@@ -251,16 +253,20 @@ export const createSession = (app: App, keys: Keys, backups: Backups) => {
   /** Checks the chosen file and asks to confirm its plan; with nothing new it does not ask. */
   const chooseBackup = async (): Promise<void> => {
     if (isTransferring()) return;
-    setTransfer({ busy: true, text: null });
+    setTransfer({ busy: true, text: LOADING });
     try {
       const backup = await backups.chooseBackup(showing('Kontroluji zálohu'));
-      if (backup?.plan.added.length === 0) {
+      if (backup === null) {
+        setTransfer({ busy: false, text: null });
+        return;
+      }
+      if (backup.plan.added.length === 0) {
         backup.discard();
         setTransfer({ busy: false, text: NOTHING_NEW });
         return;
       }
       chosen = backup;
-      setTransfer({ busy: false, text: null, plan: backup?.plan ?? null });
+      setTransfer({ busy: false, text: null, plan: backup.plan });
     } catch (error) {
       setTransfer({ busy: false, text: transferError(error, IMPORT_FAILED) });
     }
