@@ -6,3 +6,6 @@
 *.keystore
 *.jks
 .env*
+expo-env.d.ts
+*.tsbuildinfo
+.DS_Store
