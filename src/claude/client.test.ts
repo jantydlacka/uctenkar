@@ -100,6 +100,40 @@ describe('transcribe', () => {
       expect(fake.calls).toHaveLength(1);
     });
 
+    it.each([
+      [400, apiError('invalid_request_error', 'Your credit balance is too low.'), 'Na účtu API došel kredit.'],
+      [
+        429,
+        apiError('rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' }),
+        'Na účtu API je vyčerpaný měsíční limit.',
+      ],
+    ])('%d is told apart by its body', async (status, body, message) => {
+      expect(await send(fakeFetch(() => httpError(status, body)))).toEqual({ ok: false, kind: 'stop', message });
+    });
+
+    it.each([
+      [401, 'stop'],
+      [402, 'stop'],
+      [400, 'permanent'],
+    ])('%d with a body that never ends goes by the status after 10 s', async (status, kind) => {
+      const fake = fakeFetch(() => ({ status, body: null, text: () => new Promise<string>(() => undefined) }));
+      const result = send(fake);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(await result).toMatchObject({ kind });
+      expect(fake.calls[0].init.signal.aborted).toBe(true);
+    });
+
+    it('an error body still stuck when the whole time is up leaves no timer', async () => {
+      const fake = fakeFetch(async () => {
+        await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS - 1000));
+        return { status: 500, body: null, text: () => new Promise<string>(() => undefined) };
+      });
+      const result = send(fake);
+      await jest.advanceTimersByTimeAsync(TIMEOUT_MS);
+      expect(await result).toMatchObject({ kind: 'retry', message: 'Přepis trval příliš dlouho.' });
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it('goes by the status when the body cannot be read', async () => {
       const fake = fakeFetch(() => ({ status: 401, body: null, text: async () => rejected() }));
       expect(await send(fake)).toMatchObject({ kind: 'stop' });
@@ -286,6 +320,16 @@ describe('transcribe', () => {
     }
   });
 
+  it('without photos nothing is sent', async () => {
+    const fake = answering(receiptJson());
+    expect(await transcribe([], KEY, { fetch: fake.fetch, timeoutMs: TIMEOUT_MS })).toEqual({
+      ok: false,
+      kind: 'permanent',
+      message: 'Účtenka nemá žádnou fotku.',
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
   it('never throws', async () => {
     const broken = { get status(): number { return rejected(); }, body: null, text: async () => '' };
     expect(await send(fakeFetch(() => broken))).toMatchObject({ ok: false, kind: 'retry' });
@@ -297,6 +341,10 @@ describe('checkKey', () => {
     [200, 'ok'],
     [401, 'invalid'],
     [403, 'invalid'],
+    [201, 'offline'],
+    [302, 'offline'],
+    [400, 'offline'],
+    [402, 'offline'],
     [404, 'offline'],
     [429, 'offline'],
     [500, 'offline'],

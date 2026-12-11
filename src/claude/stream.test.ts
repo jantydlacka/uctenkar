@@ -4,7 +4,7 @@ import { answerEvents, bytesOf, sse, streamOf } from './testStream';
 const read = (chunks: Uint8Array[], ending?: 'close' | 'break') =>
   readMessage(streamOf(chunks, ending), new AbortController().signal);
 
-const TEXT = '{"nazev":"Žluťoučký krám 🍞"}';
+const TEXT = '{"nazev":"Žluťoučký\u2028krám 🍞"}';
 const complete = { text: TEXT, stopReason: 'end_turn', finished: true, error: null };
 
 describe('readMessage', () => {
@@ -54,6 +54,61 @@ describe('readMessage', () => {
   it('an unreadable event is an unfinished stream, not an exception', async () => {
     const result = await read([bytesOf('data: {"type":"mess\n\ndata: null\n\ndata: 5\n\n')]);
     expect(result).toMatchObject({ finished: false, error: null });
+  });
+
+  describe('one odd event before a complete answer', () => {
+    const readAfter = (odd: string) => read([bytesOf(odd + sse(answerEvents(TEXT)))]);
+
+    it.each([
+      ['an unknown event that is not JSON', 'event: something_new\ndata: hello\n\n'],
+      ['an unknown event over two lines', 'event: something_new\ndata: {\ndata: oops\n\n'],
+      ['a ping that is not JSON', 'event: ping\ndata: hello\n\n'],
+      ['an empty data line', 'data:\n\n'],
+      ['an empty data line of an unknown event', 'event: something_new\ndata: \n\n'],
+      ['an event without data', 'event: message_stop\n\n'],
+    ])('%s is skipped', async (_, odd) => {
+      expect(await readAfter(odd)).toEqual(complete);
+    });
+
+    it.each([
+      ['broken JSON', 'event: content_block_delta\ndata: {"type":"content_bl\n\n'],
+      ['not an object', 'event: content_block_delta\ndata: null\n\n'],
+      ['empty data', 'event: content_block_delta\ndata:\n\n'],
+      [
+        'a text delta without text',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta"}}\n\n',
+      ],
+      ['broken JSON without a name', 'data: {"type":"content_bl\n\n'],
+    ])('a broken known event is not skipped: %s', async (_, odd) => {
+      expect(await readAfter(odd)).toMatchObject({ text: '', finished: false });
+    });
+  });
+
+  it('joins the data lines of one event', async () => {
+    const text = sse(answerEvents(TEXT)).replaceAll(',"index":1', '\ndata: ,"index":1');
+    expect(text).toContain('\ndata: ,');
+    expect(await read([bytesOf(text)])).toEqual(complete);
+  });
+
+  it('the name of an event does not carry over to the next one', async () => {
+    const text = `event: something_new\ndata: {}\n\n${sse(answerEvents(TEXT)).replace(/event: .*\n/g, '')}`;
+    expect(await read([bytesOf(text)])).toEqual(complete);
+  });
+
+  it.each(['one chunk', 'two chunks'])('an error after message_stop changes nothing, %s', async (chunks) => {
+    const answer = bytesOf(sse(answerEvents(TEXT)));
+    const error = bytesOf(sse([{ type: 'error', error: { type: 'api_error', message: 'x' } }]));
+    const bytes = chunks === 'one chunk' ? [Uint8Array.of(...answer, ...error)] : [answer, error];
+    expect(await read(bytes)).toEqual(complete);
+  });
+
+  it('stops reading after an error event on an open connection', async () => {
+    const error = bytesOf(sse([{ type: 'error', error: { type: 'api_error', message: 'x' } }]));
+    const body = streamOf([error], 'hang');
+    expect(await readMessage(body, new AbortController().signal)).toMatchObject({
+      finished: false,
+      error: { type: 'api_error' },
+    });
   });
 
   it('reports an error event', async () => {

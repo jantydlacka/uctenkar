@@ -10,12 +10,18 @@ export type StreamedMessage = {
   error: ApiError | null;
 };
 
+// Events without any of these names carry nothing needed.
+const USED_EVENTS = ['content_block_delta', 'message_delta', 'message_stop', 'error'];
+
+// Throws on a broken event: skipping it could leave valid JSON with a piece missing.
 const applyEvent = (message: StreamedMessage, event: unknown): void => {
-  if (!isObject(event)) return;
+  if (!isObject(event)) throw new Error('An event is not an object.');
   const delta = isObject(event.delta) ? event.delta : {};
   switch (event.type) {
     case 'content_block_delta':
-      if (delta.type === 'text_delta' && typeof delta.text === 'string') message.text += delta.text;
+      if (delta.type !== 'text_delta') break;
+      if (typeof delta.text !== 'string') throw new Error('A text delta has no text.');
+      message.text += delta.text;
       break;
     case 'message_delta':
       if (typeof delta.stop_reason === 'string') message.stopReason = delta.stop_reason;
@@ -40,20 +46,34 @@ export const readMessage = async (
   if (signal.aborted) cancel();
   else signal.addEventListener('abort', cancel);
 
-  // The API sends the JSON of each event on one `data:` line and repeats the event name in it.
+  const isOver = () => message.finished || message.error !== null;
+  let name = '';
+  let data: string[] = [];
+  const endEvent = () => {
+    const isUsed = name === '' ? data.join('') !== '' : USED_EVENTS.includes(name);
+    if (isUsed && data.length > 0 && !isOver()) applyEvent(message, JSON.parse(data.join('\n')));
+    name = '';
+    data = [];
+  };
   const readLine = (line: string) => {
-    if (line.startsWith('data:')) applyEvent(message, JSON.parse(line.slice('data:'.length)));
+    if (line === '') return endEvent();
+    const [, field, value = ''] = /^(event|data)(?:: ?([^]*))?$/.exec(line) ?? [];
+    if (field === 'event') name = value;
+    if (field === 'data') data.push(value);
   };
   const decoder = new TextDecoder();
   let unfinishedLine = '';
   try {
-    while (!message.finished && !message.error) {
+    while (!isOver()) {
       const { done, value } = await reader.read();
       unfinishedLine += done ? decoder.decode() : decoder.decode(value, { stream: true });
-      const lines = unfinishedLine.split('\n');
+      const lines = unfinishedLine.split(/\r?\n/);
       unfinishedLine = done ? '' : (lines.pop() ?? '');
       lines.forEach(readLine);
-      if (done) break;
+      if (done) {
+        endEvent();
+        break;
+      }
     }
   } catch {
     // A broken connection or an unreadable event: the message stays unfinished.

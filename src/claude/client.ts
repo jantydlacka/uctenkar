@@ -30,6 +30,7 @@ export type TranscribeResult = { ok: true; transcript: Transcript } | ({ ok: fal
 export const TIMEOUT_MS = 5 * 60 * 1000;
 
 const PROBE_TIMEOUT_MS = 10 * 1000;
+const ERROR_BODY_TIMEOUT_MS = 10 * 1000;
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const MODELS_URL = 'https://api.anthropic.com/v1/models';
 
@@ -46,12 +47,21 @@ const usableKey = (apiKey: string): string | null => {
 
 const headersFor = (key: string) => ({ 'x-api-key': key, 'anthropic-version': '2026-10-21' });
 
-/** Aborts the signal when the time is up and also when the work is over, so nothing stays open. */
-const withTimeLimit = async <T>(limitMs: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+/**
+ * Aborts the signal when the time is up and also when the work is over, so nothing stays open.
+ * `outer` is the signal of an enclosing limit.
+ */
+const withTimeLimit = async <T>(
+  limitMs: number,
+  work: (signal: AbortSignal) => Promise<T>,
+  outer?: AbortSignal,
+): Promise<T> => {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeUp = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TimedOut()), limitMs);
+    const giveUp = () => reject(new TimedOut());
+    timer = setTimeout(giveUp, limitMs);
+    outer?.addEventListener('abort', giveUp);
   });
   try {
     // A race, because not every step of a request ends by itself when aborted.
@@ -115,7 +125,11 @@ const requestTranscript = async (
     throw new FetchRejected();
   });
   if (response.status !== 200) {
-    const errorBody = await response.text().catch(() => '');
+    const errorBody = await withTimeLimit(
+      ERROR_BODY_TIMEOUT_MS,
+      async () => response.text(),
+      signal,
+    ).catch(() => '');
     return failed(failures.failureOfResponse(response.status, errorBody));
   }
   return response.body ? resultOf(await readMessage(response.body, signal)) : failed(failures.INTERRUPTED);
@@ -127,6 +141,7 @@ export const transcribe = async (
   apiKey: string,
   deps: ClientDeps,
 ): Promise<TranscribeResult> => {
+  if (photosBase64.length === 0) return failed(failures.NO_PHOTOS);
   const key = usableKey(apiKey);
   if (key === null) return failed(failures.INVALID_KEY);
   try {

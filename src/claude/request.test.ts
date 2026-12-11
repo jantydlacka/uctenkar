@@ -84,6 +84,20 @@ describe('schema', () => {
     });
   });
 
+  it('knows returned bottles as a payment', () => {
+    expect(root.properties?.platby.items?.properties?.typ.enum).toContain('vykup_lahvi');
+  });
+
+  it('has VAT rates as whole numbers', () => {
+    const summary = root.properties?.dph_rekapitulace.anyOf?.[0];
+    expect(summary?.items?.properties?.sazba).toEqual({ type: 'integer' });
+    const discount = root.properties?.slevy_dokladu.items;
+    const item = root.properties?.polozky.items;
+    for (const schema of [discount, item]) {
+      expect(schema?.properties?.dph_sazba.anyOf).toEqual([{ type: 'integer' }, { type: 'null' }]);
+    }
+  });
+
   it('allows null only where the transcript takes it', () => {
     const transcript = fromModel(sample(root, 'null'));
     expect(transcript).toMatchObject({ necitelne_udaje: [] });

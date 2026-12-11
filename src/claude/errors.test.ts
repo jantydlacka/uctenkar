@@ -8,6 +8,9 @@ describe('failureOfResponse', () => {
     [402, 'billing_error', 'stop', 'Na účtu API došel kredit.'],
     [403, 'permission_error', 'stop', 'API klíč neplatí nebo k přepisu nemá oprávnění.'],
     [404, 'not_found_error', 'permanent', 'Model pro přepis není dostupný.'],
+    [399, 'anything', 'retry', 'Služba teď nefunguje.'],
+    [400, 'anything', 'permanent', 'Služba účtenku odmítla.'],
+    [408, 'anything', 'retry', 'Služba teď nefunguje.'],
     [409, 'conflict_error', 'permanent', 'Služba účtenku odmítla.'],
     [413, 'request_too_large', 'permanent', 'Fotky jsou příliš velké.'],
     [422, 'anything', 'permanent', 'Služba účtenku odmítla.'],
@@ -30,6 +33,25 @@ describe('failureOfResponse', () => {
       expect(failureOfResponse(400, body).kind).toBe('permanent');
     },
   );
+
+  it.each([
+    [400, 'billing_error', 'stop'],
+    [429, 'billing_error', 'stop'],
+    [400, 'overloaded_error', 'retry'],
+    [400, 'timeout_error', 'retry'],
+    [429, 'invalid_request_error', 'permanent'],
+  ])('%d with a known type %s is %s', (status, type, kind) => {
+    expect(failureOfResponse(status, apiError(type)).kind).toBe(kind);
+  });
+
+  it.each([
+    ['CREDIT BALANCE is too low', 'stop'],
+    ['Credit balance exhausted', 'stop'],
+    ['unexpected word: credit', 'permanent'],
+    ['balance of the credit card', 'permanent'],
+  ])('400 saying "%s" is %s', (message, kind) => {
+    expect(failureOfResponse(400, apiError('invalid_request_error', message)).kind).toBe(kind);
+  });
 
   it('400 about the credit balance is stop', () => {
     const body = apiError('invalid_request_error', 'Your credit balance is too low to access the API.');

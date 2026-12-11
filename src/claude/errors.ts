@@ -16,6 +16,7 @@ export const TOO_LONG = permanent('Účtenka je na přepis příliš dlouhá.');
 export const NOT_FINISHED = permanent('Claude přepis nedokončil.');
 export const UNREADABLE = permanent('Přepis se nepovedl.');
 export const NOT_RECEIPT = permanent('Na fotce není účtenka.');
+export const NO_PHOTOS = permanent('Účtenka nemá žádnou fotku.');
 export const INVALID_KEY = stop('API klíč neplatí.');
 
 const NO_CREDIT = stop('Na účtu API došel kredit.');
@@ -34,6 +35,8 @@ const BY_TYPE = new Map<string, Failure>([
   ['request_too_large', permanent('Fotky jsou příliš velké.')],
   ['rate_limit_error', BUSY],
   ['overloaded_error', BUSY],
+  ['api_error', OUT_OF_ORDER],
+  ['timeout_error', OUT_OF_ORDER],
 ]);
 
 const TYPE_OF_STATUS = new Map([
@@ -41,6 +44,7 @@ const TYPE_OF_STATUS = new Map([
   [402, 'billing_error'],
   [403, 'permission_error'],
   [404, 'not_found_error'],
+  [408, 'timeout_error'],
   [413, 'request_too_large'],
   [429, 'rate_limit_error'],
   [529, 'overloaded_error'],
@@ -76,5 +80,7 @@ const parseJson = (text: string): unknown => {
   }
 };
 
-export const failureOfResponse = (status: number, body: string): Failure =>
-  failureOfApiError({ ...readApiError(parseJson(body)), type: typeOfStatus(status) });
+export const failureOfResponse = (status: number, body: string): Failure => {
+  const error = readApiError(parseJson(body));
+  return failureOfApiError(BY_TYPE.has(error.type) ? error : { ...error, type: typeOfStatus(status) });
+};
