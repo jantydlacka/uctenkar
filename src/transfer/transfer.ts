@@ -58,15 +58,22 @@ const ignoreProgress: Progress = () => undefined;
  * and the end of every import. Never throws: what it could not delete waits for the next time.
  */
 export const removeUnusedImportFiles = async ({ db, deletePhoto }: Pick<TransferDeps, 'db' | 'deletePhoto'>) => {
-  try {
+  const quietly = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch {
+      // Left for the next start.
+    }
+  };
+  await quietly(async () => {
     for (const file of await listUnusedImportFiles(db)) {
-      await deletePhoto(file);
-      await forgetImportFile(db, file);
+      await quietly(async () => {
+        await deletePhoto(file);
+        await forgetImportFile(db, file);
+      });
     }
     await forgetUsedImportFiles(db);
-  } catch {
-    // Left for the next start.
-  }
+  });
 };
 
 export const createTransfer = (deps: TransferDeps) => {

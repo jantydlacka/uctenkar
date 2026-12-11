@@ -12,6 +12,7 @@ const mockTranscribe = jest.fn<Promise<TranscribeResult>, unknown[]>();
 const mockGetItem = jest.fn<Promise<string | null>, [string]>();
 const mockLaunch = jest.fn();
 const mockDisk = new Map<string, Uint8Array>();
+const mockUndeletable = new Set<string>();
 const mockImage = { width: 100, height: 100 };
 
 jest.mock('../data/expo-db', () => ({ openDb: () => mockOpenDb() }));
@@ -89,6 +90,7 @@ jest.mock('expo-file-system', () => {
     }
     delete() {
       this.read();
+      if (mockUndeletable.has(this.uri)) throw new Error(`cannot delete ${this.uri}`);
       mockDisk.delete(this.uri);
     }
   }
@@ -121,6 +123,7 @@ beforeEach(async () => {
   mockGetItem.mockReset().mockResolvedValue('key');
   mockLaunch.mockReset().mockResolvedValue({ canceled: false, assets: [{ uri: 'cache/ImagePicker/x.jpeg' }] });
   mockDisk.clear();
+  mockUndeletable.clear();
   mockDisk.set(PHOTO, JPEG);
   Object.assign(mockImage, { width: 100, height: 100 });
 });
@@ -169,6 +172,42 @@ describe('openApp', () => {
     expect([...mockDisk.keys()]).toEqual([PHOTO]);
     expect(await db.all('SELECT file FROM import_file')).toEqual([]);
     expect(mockTranscribe).not.toHaveBeenCalled();
+  });
+
+  it('starts and sends although a photo an import left cannot be deleted, and cleans up the others', async () => {
+    await addPending();
+    await db.run("INSERT INTO import_file (file) VALUES ('a.jpg'), ('first.jpg'), ('second.jpg'), ('third.jpg')");
+    for (const name of ['first', 'second', 'third']) mockDisk.set(`documents/photos/${name}.jpg`, JPEG);
+    mockUndeletable.add('documents/photos/first.jpg');
+    const { wake } = await (await loadApp())();
+    expect([...mockDisk.keys()].sort()).toEqual([PHOTO, 'documents/photos/first.jpg']);
+    expect(await db.all('SELECT file FROM import_file')).toEqual([{ file: 'first.jpg' }]);
+    await wake();
+    await untilQuiet();
+    expect(mockTranscribe).toHaveBeenCalledTimes(1);
+    expect((await getReceipt(db, 'a'))?.status).toBe('done');
+  });
+
+  it('starts although no photo an import left can be deleted, and keeps them for the next start', async () => {
+    await addPending();
+    await db.run("INSERT INTO import_file (file) VALUES ('first.jpg'), ('second.jpg')");
+    for (const name of ['first', 'second']) {
+      mockDisk.set(`documents/photos/${name}.jpg`, JPEG);
+      mockUndeletable.add(`documents/photos/${name}.jpg`);
+    }
+    const { wake } = await (await loadApp())();
+    expect(await db.all('SELECT file FROM import_file ORDER BY file')).toEqual([
+      { file: 'first.jpg' },
+      { file: 'second.jpg' },
+    ]);
+    await wake();
+    await untilQuiet();
+    expect(mockTranscribe).toHaveBeenCalledTimes(1);
+    mockUndeletable.clear();
+    jest.resetModules();
+    await (await loadApp())();
+    expect([...mockDisk.keys()]).toEqual([PHOTO]);
+    expect(await db.all('SELECT file FROM import_file')).toEqual([]);
   });
 
   it('resets a receipt interrupted before the start', async () => {
