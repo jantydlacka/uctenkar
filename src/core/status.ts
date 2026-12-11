@@ -26,10 +26,12 @@ export const afterFailure = (
   return { status: givesUp ? (previousStatus ?? 'error') : 'pending', attempts: attemptsAfter };
 };
 
+type Amount = { totalHalere: number | null; currency: string | null };
+
+/** Whether the receipt has an amount that can be added up. */
+export const isCountable = ({ totalHalere, currency }: Amount): boolean =>
+  totalHalere !== null && totalHalere !== 0 && isCzechCurrency(currency);
+
 /** Whether the receipt belongs to the month total, whatever its status. */
-export const isCounted = (receipt: {
-  totalHalere: number | null;
-  currency: string | null;
-  duplicateOf: string | null;
-}): boolean =>
-  receipt.totalHalere !== null && isCzechCurrency(receipt.currency) && receipt.duplicateOf === null;
+export const isCounted = (receipt: Amount & { duplicateOf: string | null }): boolean =>
+  isCountable(receipt) && receipt.duplicateOf === null;

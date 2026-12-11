@@ -3,7 +3,7 @@ import type { DuplicateKeys } from '../core/duplicates';
 import { parseDecimal, toHalere } from '../core/money';
 import { buildOverview, monthOf } from '../core/overview';
 import type { ItemAmount, Overview, ReceiptRow } from '../core/overview';
-import { afterFailure, isCounted, statusOf } from '../core/status';
+import { afterFailure, isCountable, isCounted, statusOf } from '../core/status';
 import type { FailureKind, Status } from '../core/status';
 import type { ItemType, Transcript, TranscriptItem } from '../core/transcript';
 import type { Finding, ValidateResult } from '../core/validate';
@@ -125,15 +125,27 @@ export const resetInterrupted = (db: Db): Promise<void> =>
     for (const { id } of interrupted) await recordFailure(inside, id, 'Přepis byl přerušen.', 'retry');
   });
 
+type DuplicateRow = Omit<DuplicateKeys, 'countable' | 'notDuplicate'> & {
+  currency: string | null;
+  notDuplicate: number;
+  duplicateOf: string | null;
+};
+
 /** Must run after any change of transcripts, of their order or of `not_duplicate`. */
 export const recomputeDuplicates = (db: Db): Promise<void> =>
   db.tx(async (inside) => {
-    const rows = await inside.all<Omit<DuplicateKeys, 'notDuplicate'> & { notDuplicate: number; duplicateOf: string | null }>(
+    const rows = await inside.all<DuplicateRow>(
       `SELECT id, company_id AS companyId, store, cash_desk AS cashDesk, date, time, document,
-         total_halere AS totalHalere, not_duplicate AS notDuplicate, duplicate_of AS duplicateOf
+         currency, total_halere AS totalHalere, not_duplicate AS notDuplicate, duplicate_of AS duplicateOf
        FROM receipt WHERE transcript IS NOT NULL ORDER BY seq`,
     );
-    const duplicates = findDuplicates(rows.map((row) => ({ ...row, notDuplicate: row.notDuplicate !== 0 })));
+    const duplicates = findDuplicates(
+      rows.map((row) => ({
+        ...row,
+        countable: isCountable(row),
+        notDuplicate: row.notDuplicate !== 0,
+      })),
+    );
     for (const { id, duplicateOf } of rows) {
       const original = duplicates.get(id) ?? null;
       if (original !== duplicateOf) {
@@ -161,6 +173,9 @@ const itemHalere = (item: TranscriptItem): number | null => {
 
 const documentDiscount = (t: Transcript): number =>
   toHalere(t.slevy_dokladu.reduce((sum, discount) => sum + (readScaled(discount.castka) ?? 0n), 0n));
+
+const possibleDate = (t: Transcript, { findings }: ValidateResult): string | null =>
+  findings.some((finding) => finding.check === 'datum_mimo_rozsah') ? null : t.datum;
 
 /** The category first seen with the name wins over what the model says now. */
 const settleCategory = async (inside: Db, item: TranscriptItem): Promise<string> => {
@@ -209,7 +224,7 @@ export const saveTranscript = (db: Db, id: string, t: Transcript, v: ValidateRes
        WHERE id = ? AND status = 'processing' RETURNING id`,
       [
         status,
-        t.datum,
+        possibleDate(t, v),
         t.cas,
         t.obchod.nazev,
         t.obchod.ico,
@@ -239,11 +254,11 @@ export const requestRetry = (db: Db, id: string): Promise<void> =>
     [id],
   );
 
-/** A zero total cannot be confirmed: a finished receipt always has an amount. */
+/** Only a receipt that is in the total. */
 export const confirmReview = (db: Db, id: string): Promise<void> =>
   db.tx(async (inside) => {
     const receipt = await findReceipt(inside, id);
-    if (receipt?.status !== 'review' || !isCounted(receipt) || receipt.totalHalere === 0) {
+    if (receipt?.status !== 'review' || !isCounted(receipt)) {
       throw new WrongStateError();
     }
     await inside.run("UPDATE receipt SET status = 'done', error = NULL WHERE id = ?", [id]);

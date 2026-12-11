@@ -2,7 +2,7 @@ import type { Db } from './db';
 
 export const SCHEMA_VERSION = 1;
 
-// `date`, `time` and the other texts are as printed; `taken_at` is local time without a zone.
+// Texts are as printed, but `date` is null when it is not possible. `taken_at` is local time without a zone.
 // `seq` is the order of insertion, which decides what is a duplicate of what.
 const VERSION_1 = [
   `CREATE TABLE receipt (

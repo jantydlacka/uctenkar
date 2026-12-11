@@ -10,6 +10,7 @@ const base: DuplicateKeys = {
   time: '10:42',
   document: '1234567',
   totalHalere: 3000,
+  countable: true,
   notDuplicate: false,
 };
 const find = (...patches: Partial<DuplicateKeys>[]) =>
@@ -30,7 +31,6 @@ describe('findDuplicates', () => {
     ['date, number and total from another cash desk', noTime, { ...noTime, cashDesk: '9' }],
     ['date, time and total without a number', noDocument, {}],
     ['an unreadable character in the number and a different total', { ...noTime, document: 'L?1' }, { ...noTime, document: 'L?1', totalHalere: 1 }],
-    ['an unreadable character in the date', { ...noTime, date: '2026-0?-14' }, { ...noTime, date: '2026-0?-14' }],
   ])('%s', (_name, older, newer) => {
     expect(find(older, newer)).toEqual({ b: 'a' });
   });
@@ -61,12 +61,48 @@ describe('findDuplicates', () => {
     expect(find({}, { notDuplicate: true }, {})).toEqual({ c: 'a' });
   });
 
-  it('a duplicate never points to another duplicate', () => {
-    const [a, b, c] = [
-      { ...noTime, document: '1' },
-      { document: '1' },
-      { document: '2' }, // same time as b, which is itself a duplicate; a has no time
-    ];
-    expect(find(a, b, c)).toEqual({ b: 'a' });
+  describe('three copies of which the first and the last share nothing', () => {
+    const byNumber = { ...noTime, document: '1' };
+    const byBoth = { document: '1' };
+    const byTime = { document: '2' };
+
+    it('both point to the first one', () => {
+      expect(find(byNumber, byBoth, byTime)).toEqual({ b: 'a', c: 'a' });
+    });
+
+    it('without the first one, the last points to the middle one', () => {
+      expect(find(byBoth, byTime)).toEqual({ b: 'a' });
+    });
+
+    it('a middle one declared not a duplicate is an original', () => {
+      expect(find(byNumber, { ...byBoth, notDuplicate: true }, byTime)).toEqual({ c: 'b' });
+    });
+  });
+
+  describe('a receipt outside the total', () => {
+    const outside = { countable: false };
+
+    it('is a duplicate of a later countable one, never the other way round', () => {
+      expect(find(outside, {})).toEqual({ a: 'b' });
+      expect(find(outside, {}, {})).toEqual({ a: 'b', c: 'b' });
+      expect(find({}, outside)).toEqual({ b: 'a' });
+    });
+
+    it('is not an original even for another one outside', () => {
+      expect(find(outside, outside)).toEqual({});
+    });
+
+    it('is not flagged when declared not a duplicate', () => {
+      expect(find({ ...outside, notDuplicate: true }, {})).toEqual({});
+    });
+
+    it('is not flagged because of a later one declared not a duplicate', () => {
+      expect(find(outside, { notDuplicate: true })).toEqual({});
+      expect(find(outside, { notDuplicate: true }, {})).toEqual({ c: 'b' });
+    });
+
+    it('is flagged because of an earlier one declared not a duplicate', () => {
+      expect(find({ notDuplicate: true }, outside)).toEqual({ b: 'a' });
+    });
   });
 });

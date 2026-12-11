@@ -111,6 +111,12 @@ describe('drafts', () => {
     await expectRefused(() => finishDraft(db, 'nobody'));
   });
 
+  it('finishDraft does not count photos of another receipt', async () => {
+    await addPending('a');
+    await createDraft(db, 'b', TAKEN);
+    await expectRefused(() => finishDraft(db, 'b'));
+  });
+
   it('a photo is added only to a draft', async () => {
     await addPending('a');
     await expectRefused(() => addPhoto(db, 'a', 'late.jpg'));
@@ -142,6 +148,12 @@ describe('claimNext', () => {
     const ids = [];
     for (let i = 0; i < 3; i += 1) ids.push((await claimNext(db, []))?.id);
     expect(ids).toEqual(['older', 'newer', 'failed']);
+  });
+
+  it('takes the first inserted of two photos taken at the same time', async () => {
+    await addPending('z');
+    await addPending('a');
+    expect((await claimNext(db, []))?.id).toBe('z');
   });
 
   it('leaves out the skipped ones', async () => {
@@ -180,6 +192,37 @@ describe('totals', () => {
       categories: [{ category: 'potraviny/pecivo', halere: 3000 }],
     });
     expect((await receipt('b')).duplicateOf).toBe('a');
+  });
+
+  it('a zero total is unprocessed', async () => {
+    await addSaved('a', { celkem: '0.00' });
+    expect(await overview()).toMatchObject({ total: 0, unprocessed: 1, categories: [] });
+  });
+
+  it('a duplicate to review is only a duplicate', async () => {
+    await addSaved('a', { celkem: '99.00' });
+    await addSaved('b', { celkem: '99.00' });
+    expect((await receipt('b')).status).toBe('review');
+    expect(await overview()).toMatchObject({ review: 1, duplicates: 1 });
+  });
+
+  it('discounts of receipts outside the total are left out', async () => {
+    const slevy_dokladu = [{ nazev: 'COUPON', castka: '-5.00', dph_sazba: null }];
+    await addSaved('a', { celkem: '25.00', slevy_dokladu });
+    await addSaved('b', { celkem: '25.00', slevy_dokladu });
+    await addSaved('c', { ...other(1), mena: 'EUR', slevy_dokladu });
+    expect(await overview()).toMatchObject({ total: 2500, documentDiscounts: -500, unassigned: 0 });
+  });
+
+  it('an unreadable discount on the receipt shows up in unassigned', async () => {
+    await addSaved('a', {
+      celkem: '20.00',
+      slevy_dokladu: [
+        { nazev: 'COUPON', castka: '-5.00', dph_sazba: null },
+        { nazev: 'COUPON', castka: '-?', dph_sazba: null },
+      ],
+    });
+    expect(await overview()).toMatchObject({ total: 2000, documentDiscounts: -500, unassigned: -500 });
   });
 
   it('foreign currency is not counted', async () => {
@@ -270,6 +313,23 @@ describe('months', () => {
     expect((await overview('2026-03')).receipts).toEqual([]);
   });
 
+  it.each(['2062-03-14', '2009-03-14', '14. 3. 2026', '2026-13-01', '2026-0?-14'])(
+    'a receipt dated %s belongs to the month of the photo',
+    async (datum) => {
+      await addSaved('a', { datum }, '2026-05-02T08:00:00');
+      expect(await listMonths(db)).toEqual(['2026-05']);
+      const saved = await receipt('a');
+      expect(saved.date).toBeNull();
+      expect(saved.transcript?.datum).toBe(datum);
+    },
+  );
+
+  it('two receipts with the same impossible date are not duplicates', async () => {
+    await addSaved('a', { datum: '2062-03-14' });
+    await addSaved('b', { datum: '2062-03-14' });
+    expect(await overview()).toMatchObject({ total: 6000, duplicates: 0 });
+  });
+
   it('receipts go from the newest', async () => {
     await addSaved('a', { ...other(1), datum: '2026-03-01' });
     await addSaved('b', { ...other(2), datum: '2026-03-05' });
@@ -328,6 +388,57 @@ describe('duplicates', () => {
     await retry('a');
     await save('a', makeReceipt(other(1)));
     expect(await overview()).toMatchObject({ total: 6000, duplicates: 0 });
+  });
+
+  it('a copy of a receipt waiting for a retry is a duplicate', async () => {
+    await addSaved('a');
+    await requestRetry(db, 'a');
+    await addPending('b');
+    expect((await claimNext(db, ['a']))?.id).toBe('b');
+    await save('b', makeReceipt());
+    expect(await overview()).toMatchObject({ total: 3000, duplicates: 1 });
+    expect((await receipt('b')).duplicateOf).toBe('a');
+  });
+
+  describe.each<[string, Partial<Transcript>]>([
+    ['an unreadable total', { celkem: '3?.00' }],
+    ['a currency misread as euro', { mena: 'EUR' }],
+    ['a zero total', { celkem: '0.00' }],
+  ])('a first photo with %s', (_name, misread) => {
+    const shop = { obchod: { nazev: 'Sample Shop', ico: '11111111', prodejna: '1', pokladna: '2' } };
+
+    it('does not push the good one out, and is the original again after a good retry', async () => {
+      await addSaved('bad', { ...shop, ...misread });
+      await addSaved('good', shop);
+      expect(await overview()).toMatchObject({ total: 3000, duplicates: 1, unprocessed: 0 });
+      expect((await receipt('bad')).duplicateOf).toBe('good');
+
+      await retry('bad');
+      await save('bad', makeReceipt(shop));
+      expect(await overview()).toMatchObject({ total: 3000, duplicates: 1, unprocessed: 0 });
+      expect((await receipt('bad')).duplicateOf).toBeNull();
+      expect((await receipt('good')).duplicateOf).toBe('bad');
+    });
+  });
+
+  it('deleting the first of a chain leaves the second as the original of the third', async () => {
+    await addSaved('a', { cas: null });
+    await addSaved('b');
+    await addSaved('c', { doklad: 'misread' });
+    expect((await receipt('c')).duplicateOf).toBe('a');
+    await deleteReceipt(db, 'a');
+    expect(await overview()).toMatchObject({ total: 3000, duplicates: 1 });
+    expect((await receipt('c')).duplicateOf).toBe('b');
+  });
+
+  it('notDuplicate also releases the receipts that match only through it', async () => {
+    await addSaved('a', { cas: null });
+    await addSaved('b');
+    await addSaved('c', { doklad: 'misread' });
+    await notDuplicate(db, 'b');
+    expect((await receipt('b')).duplicateOf).toBeNull();
+    expect((await receipt('c')).duplicateOf).toBe('b');
+    expect(await overview()).toMatchObject({ total: 6000, duplicates: 1 });
   });
 
   it('insertion decides, not the time of the photo', async () => {
@@ -459,6 +570,14 @@ describe('failures and retries', () => {
     expect(await receipt('a')).toMatchObject({ status: 'done', error: 'refused', totalHalere: 3000 });
   });
 
+  it('a later failure message replaces the earlier one', async () => {
+    await addProcessing('a');
+    await saveFailure(db, 'a', 'first', 'retry');
+    await claimNext(db, []);
+    await saveFailure(db, 'a', 'second', 'offline');
+    expect((await receipt('a')).error).toBe('second');
+  });
+
   it('failed retry of a review receipt returns to review', async () => {
     await addSaved('a', { celkem: '99.00' });
     await retry('a');
@@ -517,6 +636,15 @@ describe('confirmReview', () => {
     await confirmReview(db, 'a');
     expect((await receipt('a')).status).toBe('done');
     await expectRefused(() => confirmReview(db, 'a'));
+  });
+
+  it('clears the message of a failed retry', async () => {
+    await addSaved('a', { celkem: '99.00' });
+    await retry('a');
+    await saveFailure(db, 'a', 'refused', 'permanent');
+    expect((await receipt('a')).error).toBe('refused');
+    await confirmReview(db, 'a');
+    expect(await receipt('a')).toMatchObject({ status: 'done', error: null });
   });
 
   it('refuses a receipt without total', async () => {

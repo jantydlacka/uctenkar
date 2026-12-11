@@ -3,8 +3,8 @@
   "compilerOptions": {
     "strict": true,
     "resolveJsonModule": true,
-    "types": ["jest"]
+    "types": []
   },
   "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"],
-  "exclude": ["node_modules", "android", "dist", "src/core/golden.test.ts", "src/data/test-db.ts", "src/data/*.test.ts"]
+  "exclude": ["node_modules", "android", "dist", "**/*.test.ts", "**/*.test.tsx", "src/data/test-db.ts"]
 }

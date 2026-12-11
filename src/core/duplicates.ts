@@ -7,6 +7,9 @@ export type DuplicateKeys = {
   time: string | null;
   document: string | null;
   totalHalere: number | null;
+  /** Would be in the month total if it is not a duplicate. */
+  countable: boolean;
+  /** The user said so. */
   notDuplicate: boolean;
 };
 
@@ -24,16 +27,35 @@ const isSamePurchase = (a: DuplicateKeys, b: DuplicateKeys): boolean => {
   );
 };
 
-/** Maps each duplicate to its original. `receipts` go from the first one inserted. */
+/**
+ * Maps each duplicate to its original. `receipts` go from the first one inserted.
+ * Countable ones come first, so that a misread copy never takes a good one out of the total.
+ */
 export const findDuplicates = (receipts: DuplicateKeys[]): Map<string, string> => {
-  const duplicates = new Map<string, string>();
-  const originals: DuplicateKeys[] = [];
-  for (const receipt of receipts) {
-    const original = receipt.notDuplicate
-      ? undefined
-      : originals.find((earlier) => isSamePurchase(earlier, receipt));
-    if (original) duplicates.set(receipt.id, original.id);
-    else originals.push(receipt);
+  const inserted = receipts.map((receipt, order) => ({ ...receipt, order }));
+  type Inserted = (typeof inserted)[number];
+  const copies: { receipt: Inserted; original: Inserted }[] = [];
+
+  const originalOf = (receipt: Inserted): Inserted | undefined =>
+    copies.find(
+      (copy) =>
+        isSamePurchase(copy.receipt, receipt) &&
+        // The user looked at the later one and called it a different purchase.
+        !(copy.original.notDuplicate && copy.original.order > receipt.order),
+    )?.original;
+
+  const ordered = [
+    ...inserted.filter((receipt) => receipt.countable),
+    ...inserted.filter((receipt) => !receipt.countable),
+  ];
+  for (const receipt of ordered) {
+    const original = receipt.notDuplicate ? undefined : originalOf(receipt);
+    if (original) copies.push({ receipt, original });
+    else if (receipt.countable) copies.push({ receipt, original: receipt });
   }
-  return duplicates;
+  return new Map(
+    copies
+      .filter(({ receipt, original }) => receipt !== original)
+      .map(({ receipt, original }) => [receipt.id, original.id]),
+  );
 };

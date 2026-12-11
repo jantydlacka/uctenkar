@@ -56,7 +56,8 @@ describe('isCounted', () => {
     [{ currency: ' Kč ' }, true],
     [{ currency: 'EUR' }, false],
     [{ totalHalere: null }, false],
-    [{ totalHalere: 0 }, true],
+    [{ totalHalere: 0 }, false],
+    [{ totalHalere: -100 }, true],
     [{ duplicateOf: 'a' }, false],
   ])('%j is %s', (patch, expected) => {
     expect(isCounted({ ...receipt, ...patch })).toBe(expected);

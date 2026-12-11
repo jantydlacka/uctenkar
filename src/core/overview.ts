@@ -1,13 +1,12 @@
 import { isCounted } from './status';
 import type { Status } from './status';
-import { isDate } from './validate';
 
 export type ReceiptRow = {
   id: string;
   status: Status;
   /** Local time without a zone. */
   takenAt: string;
-  /** As printed, possibly not a valid date. */
+  /** Null also when the printed one is not possible. */
   date: string | null;
   shop: string | null;
   currency: string | null;
@@ -24,6 +23,7 @@ export type Overview = {
   total: number;
   /** Receipts missing from the total, except duplicates. */
   unprocessed: number;
+  /** Except duplicates, which cannot be confirmed. */
   review: number;
   duplicates: number;
   categories: { category: string; halere: number }[];
@@ -35,8 +35,7 @@ export type Overview = {
 
 type Dated = Pick<ReceiptRow, 'date' | 'takenAt'>;
 
-const dayOf = ({ date, takenAt }: Dated): string =>
-  date !== null && isDate(date) ? date : takenAt.slice(0, 10);
+const dayOf = ({ date, takenAt }: Dated): string => date ?? takenAt.slice(0, 10);
 
 export const monthOf = (receipt: Dated): string => dayOf(receipt).slice(0, 7);
 
@@ -72,7 +71,7 @@ export const buildOverview = (month: string, receipts: ReceiptRow[], items: Item
   return {
     total,
     unprocessed: ofMonth.length - counted.length - duplicates,
-    review: ofMonth.filter((receipt) => receipt.status === 'review').length,
+    review: ofMonth.filter((receipt) => receipt.status === 'review' && receipt.duplicateOf === null).length,
     duplicates,
     categories,
     documentDiscounts,
