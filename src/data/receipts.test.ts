@@ -494,6 +494,16 @@ describe('categories', () => {
     expect(await categoryOf('b')).toBe('drogerie');
   });
 
+  it('ostatni is a fallback, not remembered for the name', async () => {
+    await addSaved('a', bread('ostatni'));
+    await addSaved('b', { ...other(1), ...bread('obleceni-obuv') });
+    expect(await categoryOf('a')).toBe('ostatni');
+    expect(await categoryOf('b')).toBe('obleceni-obuv');
+    expect(await db.all('SELECT name, category FROM category_map')).toEqual([
+      { name: 'SAMPLE BREAD 500G', category: 'obleceni-obuv' },
+    ]);
+  });
+
   it('items without a name do not share a category', async () => {
     const nameless = (kategorie: string) => ({ polozky: [makeItem({ nazev: null, kategorie })] });
     await addSaved('a', nameless('potraviny/pecivo'));

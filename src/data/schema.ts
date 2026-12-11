@@ -1,6 +1,6 @@
 import type { Db } from './db';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 // Texts are as printed, but `date` is null when it is not possible. `taken_at` is local time without a zone.
 // `seq` is the order of insertion, which decides what is a duplicate of what.
@@ -50,7 +50,10 @@ const VERSION_1 = [
 // Photo files an import is about to write; a name stays until the file is in a receipt or deleted.
 const VERSION_2 = [`CREATE TABLE import_file (file TEXT NOT NULL PRIMARY KEY)`];
 
-const STEPS = [VERSION_1, VERSION_2];
+// `ostatni` is a fallback; an older version remembered it for item names, which kept them there for good.
+const VERSION_3 = [`DELETE FROM category_map WHERE category = 'ostatni'`];
+
+const STEPS = [VERSION_1, VERSION_2, VERSION_3];
 
 /** Its message is meant for the user. */
 export class NewerDataError extends Error {

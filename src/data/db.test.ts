@@ -81,15 +81,32 @@ describe('migrate', () => {
     expect(await db.all('SELECT id FROM receipt')).toEqual([{ id: 'a' }]);
   });
 
+  /** A database of the current schema, pretending to be of an older version. */
+  const olderDb = async (older: number) => {
+    const db = await openTestDb();
+    await db.run(`PRAGMA user_version = ${older}`);
+    return db;
+  };
+
   it('adds the list of files being imported to a database of the first version', async () => {
-    const db = openEmptyTestDb();
-    await db.run('CREATE TABLE receipt (id TEXT)');
-    await db.run("INSERT INTO receipt (id) VALUES ('a')");
-    await db.run('PRAGMA user_version = 1');
+    const db = await olderDb(1);
+    await db.run('DROP TABLE import_file');
+    await db.run("INSERT INTO receipt (id, status, taken_at) VALUES ('a', 'draft', '2026-03-14T10:00:00')");
     await migrate(db);
-    expect(await version(db)).toBe(2);
+    expect(await version(db)).toBe(SCHEMA_VERSION);
     expect(await db.all('SELECT id FROM receipt')).toEqual([{ id: 'a' }]);
     expect(await db.all('SELECT file FROM import_file')).toEqual([]);
+  });
+
+  it('forgets names mapped to ostatni, keeps the other names and the items', async () => {
+    const db = await olderDb(2);
+    await db.run("INSERT INTO category_map (name, category) VALUES ('SHOES', 'ostatni'), ('SOAP', 'drogerie')");
+    await db.run(
+      "INSERT INTO item (receipt_id, position, type, name, halere, category) VALUES ('a', 1, 'zbozi', 'SHOES', 100, 'ostatni')",
+    );
+    await migrate(db);
+    expect(await db.all('SELECT name, category FROM category_map')).toEqual([{ name: 'SOAP', category: 'drogerie' }]);
+    expect(await db.all('SELECT category FROM item')).toEqual([{ category: 'ostatni' }]);
   });
 
   it('refuses a database from a newer app and does not touch it', async () => {

@@ -1,3 +1,4 @@
+import { FALLBACK_CATEGORY } from '../core/categories';
 import type { Status } from '../core/status';
 import type { Transcript } from '../core/transcript';
 import type { ValidateResult } from '../core/validate';
@@ -99,6 +100,7 @@ export const insertReceipts = (db: Db, receipts: NewReceipt[], categoryMap: Cate
     const added = receipts.filter(({ id }) => !existing.has(id));
     for (const receipt of added) await insert(inside, receipt);
     for (const { name, category } of categoryMap) {
+      if (category === FALLBACK_CATEGORY) continue;
       await inside.run('INSERT INTO category_map (name, category) VALUES (?, ?) ON CONFLICT (name) DO NOTHING', [
         name,
         category,

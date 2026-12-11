@@ -15,12 +15,16 @@ export const CATEGORIES: readonly string[] = [
   'obaly/zaloha',
   'drogerie',
   'domacnost',
+  'obleceni-obuv',
   'ostatni',
 ];
+
+/** The fallback when nothing fits; never a choice to remember for an item name. */
+export const FALLBACK_CATEGORY = 'ostatni';
 
 export const normalizeCategory = (text: string): { category: string; known: boolean } => {
   const category = text.trim().toLowerCase();
   return CATEGORIES.includes(category)
     ? { category, known: true }
-    : { category: 'ostatni', known: false };
+    : { category: FALLBACK_CATEGORY, known: false };
 };

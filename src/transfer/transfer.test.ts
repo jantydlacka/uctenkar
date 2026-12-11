@@ -323,6 +323,15 @@ describe('export and import', () => {
     ]);
   });
 
+  it('does not take ostatni over from the category map of an older backup', async () => {
+    const source = await setUp();
+    await photographed(source, 'a', makeReceipt());
+    await source.db.run("UPDATE category_map SET category = 'ostatni'");
+    const target = await setUp();
+    await imported(target, await exported(source));
+    expect(await target.db.all('SELECT name, category FROM category_map')).toEqual([]);
+  });
+
   it('reports progress over every photo', async () => {
     const source = await setUp();
     await photographed(source, 'a', makeReceipt());

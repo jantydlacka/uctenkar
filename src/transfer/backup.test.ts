@@ -46,6 +46,14 @@ describe('parseBackup', () => {
     expect(parse(kept).receipts[0].transcript).toEqual(transcript);
   });
 
+  it('takes clothes and shoes as a category', () => {
+    const clothes = backup({
+      receipts: [receipt({ categories: ['obleceni-obuv'] })],
+      categoryMap: [{ name: 'SAMPLE SOCKS', category: 'obleceni-obuv' }],
+    });
+    expect(parse(clothes)).toEqual(clothes);
+  });
+
   it('says that a newer app wrote it', () => {
     expect(() => parse({ ...backup(), format: 2 })).toThrow('Záloha je z novější verze aplikace. Aktualizujte aplikaci.');
   });

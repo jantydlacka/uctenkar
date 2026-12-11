@@ -81,7 +81,7 @@ export const SYSTEM_PROMPT = `You transcribe photos of one receipt, usually Czec
 - cena: the line price before any discount. mnozstvi, jednotka and cena_za_jednotku: quantity, unit and unit price; for weighed goods the weight and the price per kg. When cena is negative and the unit price is not, mnozstvi is negative.
 - ean: the barcode number printed with the item.
 - dph_sazba: the VAT rate as a whole number, 21 for 21 %. Translate a code such as A or 1 using the legend or VAT summary on this receipt. If the summary has a single rate, all items have it. Otherwise null when the receipt does not tell; do not infer it from the kind of goods.
-- kategorie: your choice by what the item is; obaly/zaloha for deposits, for a discount or cancellation the category of its goods, ostatni if nothing fits.
+- kategorie: your choice by what the item is; obaly/zaloha for deposits, obleceni-obuv for clothes and shoes, for a discount or cancellation the category of its goods, ostatni if nothing fits.
 
 # Discounts
 Record each discount exactly once, with a negative castka (for a sleva item, a negative cena):

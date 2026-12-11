@@ -84,6 +84,11 @@ describe('schema', () => {
     });
   });
 
+  it('offers clothes and shoes, and tells the model when to use them', () => {
+    expect(root.properties?.polozky.items?.properties?.kategorie.enum).toContain('obleceni-obuv');
+    expect(SYSTEM_PROMPT).toMatch(/obleceni-obuv for clothes and shoes/);
+  });
+
   it('knows returned bottles as a payment', () => {
     expect(root.properties?.platby.items?.properties?.typ.enum).toContain('vykup_lahvi');
   });

@@ -78,6 +78,10 @@ describe('statusLabel', () => {
 });
 
 describe('categoryLabel', () => {
+  it('names clothes and shoes', () => {
+    expect(categoryLabel('obleceni-obuv')).toBe('Oblečení a obuv');
+  });
+
   it.each(CATEGORIES)('%s has a Czech name', (category) => {
     expect(categoryLabel(category)).toMatch(/^\p{Lu}[^/]+$/u);
   });

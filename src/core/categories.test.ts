@@ -1,7 +1,7 @@
 import { CATEGORIES, normalizeCategory } from './categories';
 
 describe('CATEGORIES', () => {
-  it('holds the 17 closed-domain values in the original order', () => {
+  it('holds the 18 closed-domain values, ostatni last', () => {
     expect(CATEGORIES).toEqual([
       'potraviny/pecivo',
       'potraviny/uzeniny',
@@ -19,6 +19,7 @@ describe('CATEGORIES', () => {
       'obaly/zaloha',
       'drogerie',
       'domacnost',
+      'obleceni-obuv',
       'ostatni',
     ]);
   });

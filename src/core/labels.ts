@@ -75,6 +75,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   'obaly/zaloha': 'Zálohy na obaly',
   drogerie: 'Drogerie',
   domacnost: 'Domácnost',
+  'obleceni-obuv': 'Oblečení a obuv',
   ostatni: 'Ostatní',
 };
 

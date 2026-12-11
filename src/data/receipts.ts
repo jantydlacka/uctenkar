@@ -1,3 +1,4 @@
+import { FALLBACK_CATEGORY } from '../core/categories';
 import { findDuplicates } from '../core/duplicates';
 import type { DuplicateKeys } from '../core/duplicates';
 import { parseDecimal, readHalere, toHalere } from '../core/money';
@@ -195,7 +196,7 @@ const possibleDate = (t: Transcript, { findings }: ValidateResult): string | nul
 /** The category first seen with the name wins over what the model says now. */
 const settleCategory = async (inside: Db, item: TranscriptItem): Promise<string> => {
   if (item.nazev === null) return item.kategorie;
-  if (item.kategorie_neznama === null) {
+  if (item.kategorie_neznama === null && item.kategorie !== FALLBACK_CATEGORY) {
     await inside.run('INSERT INTO category_map (name, category) VALUES (?, ?) ON CONFLICT (name) DO NOTHING', [
       item.nazev,
       item.kategorie,
