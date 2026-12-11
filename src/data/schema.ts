@@ -47,12 +47,17 @@ const VERSION_1 = [
   `CREATE TABLE category_map (name TEXT NOT NULL PRIMARY KEY, category TEXT NOT NULL)`,
 ];
 
+/** Its message is meant for the user. */
+export class NewerDataError extends Error {
+  constructor() {
+    super('Data jsou z novější verze aplikace. Aktualizujte aplikaci.');
+  }
+}
+
 export const migrate = (db: Db): Promise<void> =>
   db.tx(async (inside) => {
     const [{ user_version: version }] = await inside.all<{ user_version: number }>('PRAGMA user_version');
-    if (version > SCHEMA_VERSION) {
-      throw new Error('Data jsou z novější verze aplikace. Aktualizujte aplikaci.');
-    }
+    if (version > SCHEMA_VERSION) throw new NewerDataError();
     if (version === SCHEMA_VERSION) return;
     for (const statement of VERSION_1) await inside.run(statement);
     await inside.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);

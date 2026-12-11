@@ -91,6 +91,14 @@ export const listDrafts = (db: Db): Promise<Draft[]> =>
     return result;
   });
 
+/** Receipts of any month that wait to be sent. */
+export const countPending = async (db: Db): Promise<number> => {
+  const [{ count }] = await db.all<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM receipt WHERE status = 'pending'",
+  );
+  return count;
+};
+
 /** Takes the waiting receipt with the fewest attempts, the oldest of them. */
 export const claimNext = (db: Db, skipIds: string[]): Promise<{ id: string; files: string[] } | null> =>
   db.tx(async (inside) => {

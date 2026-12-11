@@ -1,4 +1,4 @@
-import { migrate, SCHEMA_VERSION } from './schema';
+import { migrate, NewerDataError, SCHEMA_VERSION } from './schema';
 import { openEmptyTestDb, openTestDb } from './test-db';
 
 const names = async (db: ReturnType<typeof openEmptyTestDb>) =>
@@ -84,7 +84,7 @@ describe('migrate', () => {
   it('refuses a database from a newer app and does not touch it', async () => {
     const db = openEmptyTestDb();
     await db.run(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
-    await expect(migrate(db)).rejects.toThrow('novější verze');
+    await expect(migrate(db)).rejects.toBeInstanceOf(NewerDataError);
     expect(await version(db)).toBe(SCHEMA_VERSION + 1);
     expect(await db.all("SELECT name FROM sqlite_master WHERE type = 'table'")).toEqual([]);
   });

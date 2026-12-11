@@ -7,6 +7,7 @@ import {
   addPhoto,
   claimNext,
   confirmReview,
+  countPending,
   createDraft,
   deleteReceipt,
   finishDraft,
@@ -726,5 +727,18 @@ describe('replacePhoto', () => {
     await deleteReceipt(db, 'a');
     await refused('a', 'first.jpg');
     expect(await db.all('SELECT * FROM photo')).toEqual([]);
+  });
+});
+
+describe('countPending', () => {
+  it('counts the receipts waiting in all months and no others', async () => {
+    expect(await countPending(db)).toBe(0);
+    await addPending('a', '2026-01-20T12:00:00');
+    await addPending('b', '2026-03-20T12:00:00');
+    await addPending('c', '2026-03-20T12:00:00');
+    await createDraft(db, 'd', TAKEN);
+    expect(await countPending(db)).toBe(3);
+    await claimNext(db, []);
+    expect(await countPending(db)).toBe(2);
   });
 });

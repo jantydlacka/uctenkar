@@ -29,14 +29,17 @@ export const toHalere = (scaled: bigint): number => {
   return Number(scaled < 0n ? -rounded : rounded);
 };
 
-export const formatCzk = (halere: number): string => {
+/** Two decimals, with a non-breaking space between thousands and a real minus sign. */
+export const formatHalere = (halere: number): string => {
   const magnitude = Math.abs(halere);
   const crowns = Math.floor(magnitude / 100)
     .toString()
-    .replace(/\B(?=(\d{3})+$)/g, ' ');
+    .replace(/\B(?=(\d{3})+$)/g, '\u00a0');
   const cents = (magnitude % 100).toString().padStart(2, '0');
-  return `${halere < 0 ? '-' : ''}${crowns},${cents} Kč`;
+  return `${halere < 0 ? '\u2212' : ''}${crowns},${cents}`;
 };
+
+export const formatCzk = (halere: number): string => `${formatHalere(halere)}\u00a0Kč`;
 
 /** Plain Czech decimal text of a scaled value; `digits` is the scale of `value`. */
 export const formatScaled = (value: bigint, digits: number, minDecimals: number): string => {
