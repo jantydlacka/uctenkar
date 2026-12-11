@@ -20,7 +20,7 @@ export const NO_PHOTOS = permanent('Účtenka nemá žádnou fotku.');
 export const INVALID_KEY = stop('API klíč neplatí.');
 
 const NO_CREDIT = stop('Na účtu API došel kredit.');
-const SPENT_LIMIT = stop('Na účtu API je vyčerpaný měsíční limit.');
+const SPENT_LIMIT = stop('Na účtu API je vyčerpaný limit útraty.');
 const REJECTED = permanent('Služba účtenku odmítla.');
 const BUSY = retry('Služba je teď přetížená.');
 const OUT_OF_ORDER = retry('Služba teď nefunguje.');
@@ -67,8 +67,9 @@ export const readApiError = (json: unknown): ApiError => {
 
 export const failureOfApiError = ({ type, code, message }: ApiError): Failure => {
   if (code === 'enforced_spend_limit_reached') return SPENT_LIMIT;
-  // Reported as an ordinary invalid request; only the text tells them apart.
+  // Reported as ordinary invalid requests; only the text tells them apart.
   if (/credit balance/i.test(message)) return NO_CREDIT;
+  if (/usage limits?/i.test(message)) return SPENT_LIMIT;
   return BY_TYPE.get(type) ?? OUT_OF_ORDER;
 };
 

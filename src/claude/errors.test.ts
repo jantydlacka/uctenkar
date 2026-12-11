@@ -47,7 +47,9 @@ describe('failureOfResponse', () => {
   it.each([
     ['CREDIT BALANCE is too low', 'stop'],
     ['Credit balance exhausted', 'stop'],
+    ['Usage limit reached', 'stop'],
     ['unexpected word: credit', 'permanent'],
+    ['usage of the limit', 'permanent'],
     ['balance of the credit card', 'permanent'],
   ])('400 saying "%s" is %s', (message, kind) => {
     expect(failureOfResponse(400, apiError('invalid_request_error', message)).kind).toBe(kind);
@@ -58,11 +60,11 @@ describe('failureOfResponse', () => {
     expect(failureOfResponse(400, body)).toEqual({ kind: 'stop', message: 'Na účtu API došel kredit.' });
   });
 
-  it('a spent monthly limit is stop, not a rate limit', () => {
+  it('a spent limit is stop, not a rate limit', () => {
     const body = apiError('rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' });
     expect(failureOfResponse(429, body)).toEqual({
       kind: 'stop',
-      message: 'Na účtu API je vyčerpaný měsíční limit.',
+      message: 'Na účtu API je vyčerpaný limit útraty.',
     });
   });
 });

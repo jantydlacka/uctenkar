@@ -105,7 +105,12 @@ describe('transcribe', () => {
       [
         429,
         apiError('rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' }),
-        'Na účtu API je vyčerpaný měsíční limit.',
+        'Na účtu API je vyčerpaný limit útraty.',
+      ],
+      [
+        400,
+        apiError('invalid_request_error', 'You have reached your specified API usage limits.'),
+        'Na účtu API je vyčerpaný limit útraty.',
       ],
     ])('%d is told apart by its body', async (status, body, message) => {
       expect(await send(fakeFetch(() => httpError(status, body)))).toEqual({ ok: false, kind: 'stop', message });
