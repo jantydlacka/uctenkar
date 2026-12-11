@@ -275,6 +275,7 @@ const checkVat = (t: Transcript, { items, recap }: Parsed, report: Report) => {
   checkRates(items, rows, unassignableDiscount, report);
 };
 
+/** `today` is the local date, `YYYY-MM-DD`. */
 export const validate = (t: Transcript, today: string): ValidateResult => {
   const findings: Finding[] = [];
   const skipped = new Set<string>();

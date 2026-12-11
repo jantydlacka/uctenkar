@@ -44,12 +44,44 @@ describe('findDuplicates', () => {
     ['both without a company id and with a different total', { ...noCompany, ...noTime }, { ...noCompany, ...noTime, totalHalere: 1 }],
     ['numbers that differ only at the beginning', { ...noTime, document: '10 L?1' }, { ...noTime, document: '20 L?1' }],
     ['both without a number and time', { ...noDocument, ...noTime }, { ...noDocument, ...noTime }],
-    ['both without a date', { date: null }, { date: null }],
     ['both without a total and a company id', { ...noCompany, totalHalere: null }, { ...noCompany, totalHalere: null }],
     ['both without a time and with different numbers', noTime, { ...noTime, document: '7' }],
     ['another time without numbers', noDocument, { ...noDocument, time: '18:00' }],
   ])('not: %s', (_name, older, newer) => {
     expect(find(older, newer)).toEqual({});
+  });
+
+  describe.each<[string, Partial<DuplicateKeys>, Partial<DuplicateKeys>]>([
+    ['the older one', { date: null }, {}],
+    ['the newer one', {}, { date: null }],
+    ['both', { date: null }, { date: null }],
+  ])('without a date on %s', (_name, older, newer) => {
+    it('the same number and total are a duplicate', () => {
+      expect(find(older, newer)).toEqual({ b: 'a' });
+    });
+
+    it.each(['companyId', 'store', 'cashDesk', 'time'] as const)('a missing %s does not matter', (key) => {
+      expect(find({ ...older, [key]: null }, newer)).toEqual({ b: 'a' });
+      expect(find(older, { ...newer, [key]: null })).toEqual({ b: 'a' });
+    });
+
+    it.each([
+      { companyId: '2' },
+      { store: '9' },
+      { cashDesk: '9' },
+      { time: '18:00' },
+      { document: '7' },
+      { document: null },
+      { totalHalere: 1 },
+      { totalHalere: null },
+    ])('not a duplicate with %j', (patch) => {
+      expect(find(older, { ...newer, ...patch })).toEqual({});
+    });
+
+    it('two missing numbers or totals are not the same', () => {
+      expect(find({ ...older, document: null }, { ...newer, document: null })).toEqual({});
+      expect(find({ ...older, totalHalere: null }, { ...newer, totalHalere: null })).toEqual({});
+    });
   });
 
   it('copies all point to the first one', () => {
@@ -68,6 +100,16 @@ describe('findDuplicates', () => {
 
     it('both point to the first one', () => {
       expect(find(byNumber, byBoth, byTime)).toEqual({ b: 'a', c: 'a' });
+    });
+
+    it('also when the last two are outside the total', () => {
+      const outside = { countable: false };
+      expect(find(byNumber, { ...byBoth, ...outside }, { ...byTime, ...outside })).toEqual({ b: 'a', c: 'a' });
+    });
+
+    it('a copy newer than a receipt outside the total still leads to an older original', () => {
+      const original = { ...byNumber, notDuplicate: true };
+      expect(find(original, { ...byTime, countable: false }, byBoth)).toEqual({ b: 'a', c: 'a' });
     });
 
     it('without the first one, the last points to the middle one', () => {

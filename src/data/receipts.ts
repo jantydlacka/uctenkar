@@ -212,7 +212,10 @@ const replaceItems = async (inside: Db, id: string, items: TranscriptItem[]): Pr
   }
 };
 
-/** Throws `WrongStateError` unless the receipt is being processed (it may have been deleted meanwhile). */
+/**
+ * Throws `WrongStateError` unless the receipt is being processed (it may have been deleted meanwhile).
+ * `v` must come from `validate` with the local date, like `takenAt`.
+ */
 export const saveTranscript = (db: Db, id: string, t: Transcript, v: ValidateResult): Promise<Status> =>
   db.tx(async (inside) => {
     const status = statusOf(t, v);

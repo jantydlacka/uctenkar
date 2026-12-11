@@ -17,11 +17,16 @@ const same = <T>(a: T | null, b: T | null): boolean => a !== null && a === b;
 const differ = <T>(a: T | null, b: T | null): boolean => a !== null && b !== null && a !== b;
 
 const isSamePurchase = (a: DuplicateKeys, b: DuplicateKeys): boolean => {
-  if (!same(a.date, b.date)) return false;
+  if (differ(a.date, b.date)) return false;
   const sameDocument = same(a.document, b.document);
   const sameTotal = same(a.totalHalere, b.totalHalere);
-  const sameTill =
-    same(a.companyId, b.companyId) && !differ(a.store, b.store) && !differ(a.cashDesk, b.cashDesk);
+  const tillMayBeSame = !differ(a.store, b.store) && !differ(a.cashDesk, b.cashDesk);
+  if (a.date === null || b.date === null) {
+    const nothingDiffers =
+      tillMayBeSame && !differ(a.companyId, b.companyId) && !differ(a.time, b.time);
+    return sameDocument && sameTotal && nothingDiffers;
+  }
+  const sameTill = same(a.companyId, b.companyId) && tillMayBeSame;
   return (
     (sameDocument && sameTill) || (sameDocument && sameTotal) || (same(a.time, b.time) && sameTotal)
   );

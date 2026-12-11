@@ -324,10 +324,14 @@ describe('months', () => {
     },
   );
 
-  it('two receipts with the same impossible date are not duplicates', async () => {
-    await addSaved('a', { datum: '2062-03-14' });
-    await addSaved('b', { datum: '2062-03-14' });
-    expect(await overview()).toMatchObject({ total: 6000, duplicates: 0 });
+  it.each([
+    ['2062-03-14', '2026-03-14'],
+    ['2026-03-14', '2062-03-14'],
+    ['2062-03-14', '2062-03-14'],
+  ])('one receipt read once as %s and once as %s counts once', async (first, second) => {
+    await addSaved('a', { datum: first });
+    await addSaved('b', { datum: second });
+    expect(await overview()).toMatchObject({ total: 3000, duplicates: 1 });
   });
 
   it('receipts go from the newest', async () => {
