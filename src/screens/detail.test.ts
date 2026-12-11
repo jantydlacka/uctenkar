@@ -2,7 +2,7 @@ import { makeItem, makeReceipt } from '../core/testReceipt';
 import { openTestDb } from '../data/test-db';
 import { addPhoto, claimNext, createDraft, finishDraft, saveTranscript } from '../data/receipts';
 import type { ReceiptDetail } from '../data/receipts';
-import { allowedActions, deletionText, discountLines, isPaidAgain, itemLines, loadDetail, vatLines } from './detail';
+import { allowedActions, deletionText, discountLines, itemLines, loadDetail, retryQuestion, vatLines } from './detail';
 
 const makeDetail = (patch: Partial<ReceiptDetail> = {}): ReceiptDetail => ({
   id: 'a',
@@ -42,17 +42,27 @@ describe('allowedActions', () => {
   });
 });
 
-describe('isPaidAgain', () => {
-  it.each<[string, Partial<ReceiptDetail>, boolean]>([
-    ['done', { status: 'done' }, true],
-    ['review', { status: 'review' }, true],
-    ['review with a transcript that cannot be read', { status: 'review', transcript: null }, true],
-    ['error, never sent', { status: 'error', transcript: null }, false],
-    ['error with a transcript', { status: 'error' }, true],
-    ['error after attempts', { status: 'error', transcript: null, attempts: 2 }, true],
-    ['error the API answered', { status: 'error', transcript: null, error: 'Na fotce není účtenka.' }, true],
+describe('retryQuestion', () => {
+  const AGAIN = {
+    title: 'Přepsat účtenku znovu?',
+    message: 'Účtenka se znovu odešle k přepisu a přepis se znovu zaplatí z vašeho účtu.',
+    confirm: 'Odeslat znovu',
+  };
+  const MAYBE = {
+    title: 'Zkusit účtenku znovu?',
+    message: 'Pokud to půjde, účtenka se odešle k přepisu a odeslání se zaplatí z vašeho účtu.',
+    confirm: 'Odeslat',
+  };
+  it.each<[string, Partial<ReceiptDetail>, typeof AGAIN | null]>([
+    ['done', { status: 'done' }, AGAIN],
+    ['review', { status: 'review' }, AGAIN],
+    ['review with a transcript that cannot be read', { status: 'review', transcript: null }, AGAIN],
+    ['error with a transcript', { status: 'error' }, AGAIN],
+    ['error, never sent', { status: 'error', transcript: null }, null],
+    ['error after attempts', { status: 'error', transcript: null, attempts: 2 }, MAYBE],
+    ['error with a message', { status: 'error', transcript: null, error: 'Fotku účtenky nejde přečíst.' }, MAYBE],
   ])('%s', (_, patch, expected) => {
-    expect(isPaidAgain(makeDetail(patch))).toBe(expected);
+    expect(retryQuestion(makeDetail(patch))).toEqual(expected);
   });
 });
 

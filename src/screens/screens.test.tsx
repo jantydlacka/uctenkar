@@ -524,9 +524,11 @@ describe('detail', () => {
     await saveFailure(db, 'a', 'Nejde přečíst.', 'permanent');
     await open('a');
     await press('Zkusit znovu');
-    expect(alert.mock.calls[0][1]).toContain('zaplatí');
+    expect(alert.mock.calls[0][1]).toBe(
+      'Pokud to půjde, účtenka se odešle k přepisu a odeslání se zaplatí z vašeho účtu.',
+    );
     expect(texts()).toContain('Nepřepsaná');
-    await choose(alert, 'Odeslat znovu');
+    await choose(alert, 'Odeslat');
     expect(texts()).toContain('Čeká na odeslání');
     alert.mockRestore();
   });

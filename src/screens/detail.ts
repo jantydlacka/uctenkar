@@ -26,12 +26,27 @@ export const allowedActions = (receipt: ReceiptDetail): Action[] => {
   return [...actions, 'delete'];
 };
 
+export type Question = { title: string; message: string; confirm: string };
+
 /**
- * Whether it has been sent before, so sending it again pays once more. A recorded error may also be
- * one of the app's own; asking then too is the safe side.
+ * What to ask before sending it again; null to send at once. Without a transcript, the last failure may be
+ * the app's own (a photo it cannot read), so it may not be sent, or never have been.
  */
-export const isPaidAgain = ({ status, transcript, attempts, error }: ReceiptDetail): boolean =>
-  transcript !== null || status === 'done' || status === 'review' || attempts > 0 || error !== null;
+export const retryQuestion = ({ status, transcript, attempts, error }: ReceiptDetail): Question | null => {
+  if (transcript !== null || status === 'done' || status === 'review') {
+    return {
+      title: 'Přepsat účtenku znovu?',
+      message: 'Účtenka se znovu odešle k přepisu a přepis se znovu zaplatí z vašeho účtu.',
+      confirm: 'Odeslat znovu',
+    };
+  }
+  if (attempts === 0 && error === null) return null;
+  return {
+    title: 'Zkusit účtenku znovu?',
+    message: 'Pokud to půjde, účtenka se odešle k přepisu a odeslání se zaplatí z vašeho účtu.',
+    confirm: 'Odeslat',
+  };
+};
 
 /** The queue may already be paying for the transcript of a receipt in `processing`. */
 export const deletionText = ({ status }: ReceiptDetail): string =>
