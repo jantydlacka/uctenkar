@@ -89,13 +89,19 @@ export const createCamera = (deps: CameraDeps) => {
       .filter(({ name, modified }) => (knownFiles ? !knownFiles.includes(name) : modified > time))
       .sort((a, b) => b.modified - a.modified);
     const readable: CameraFile[] = [];
+    let unread: unknown = null;
     for (const file of files) {
-      const bytes = await readCameraFile(file.uri).catch(() => null);
+      const bytes = await readCameraFile(file.uri).catch((error: unknown) => {
+        unread = error;
+        return null;
+      });
       if (bytes === null) continue;
       if (endsLikeJpeg(bytes)) return file.uri;
       readable.push(file);
     }
     const [largest] = readable.sort((a, b) => b.size - a.size);
+    // The unread file may be the photo and readable next time: a failed rescue, not a missing photo.
+    if (largest === undefined && unread !== null) throw unread;
     return largest?.uri ?? null;
   };
 

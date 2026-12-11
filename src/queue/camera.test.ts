@@ -346,10 +346,25 @@ describe('rescuePhoto after the app was killed', () => {
     expect(disk.stored).toEqual(['whole.jpeg']);
   });
 
-  it('with only a file that cannot be read says the photo is lost, and the camera opens again', async () => {
+  it('saves a photo whose file could not be read once', async () => {
+    const { camera, deps, disk } = await killBehindCamera();
+    addFile(disk, 'temp.jpeg', TIME + 5000);
+    deps.readCameraFile.mockRejectedValueOnce(new Error('busy'));
+    await expect(camera.rescuePhoto()).rejects.toThrow();
+    expect(disk.marker).not.toBeNull();
+    expect(await camera.rescuePhoto()).toBeNull();
+    expect(disk.stored).toEqual(['temp.jpeg']);
+    expect(await drafts()).toEqual([['new1', '1-temp.jpeg']]);
+  });
+
+  it('with only a file that cannot be read tries again, then says the photo is lost and the camera opens', async () => {
     const { camera, deps, disk } = await killBehindCamera();
     addFile(disk, 'unreadable.jpeg', TIME + 5000);
     deps.readCameraFile.mockRejectedValue(new Error('permission denied'));
+    await expect(camera.takePhoto(null)).rejects.toThrow();
+    await expect(camera.rescuePhoto()).rejects.toThrow();
+    expect(disk.marker).not.toBeNull();
+    expect(deps.launch).not.toHaveBeenCalled();
     await expect(camera.takePhoto(null)).rejects.toThrow('Poslední fotka se neuložila.');
     expect(disk.marker).toBeNull();
     expect(disk.stored).toEqual([]);
