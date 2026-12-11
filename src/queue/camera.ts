@@ -6,10 +6,15 @@ import { endsLikeJpeg } from './photos';
 /** The part of the result of `expo-image-picker` used here. */
 export type CameraResult = { canceled: boolean; assets: { uri: string }[] | null };
 
-/** When the camera was opened (ms since 1970) and for which draft. */
-export type CameraMarker = { time: number; draftId: string | null };
+export type CameraMarker = {
+  /** When the camera was opened, in milliseconds since 1970. */
+  time: number;
+  draftId: string | null;
+  /** Names of the camera's files from before; null when they could not be listed. */
+  knownFiles: string[] | null;
+};
 
-export type CameraFile = { uri: string; size: number; modified: number };
+export type CameraFile = { name: string; uri: string; size: number; modified: number };
 
 export type CameraDeps = {
   db: Db;
@@ -17,6 +22,7 @@ export type CameraDeps = {
   /** Files of the camera in the cache; Android may kill the app before it learns about them. */
   listCameraFiles: () => Promise<CameraFile[]>;
   readCameraFile: (uri: string) => Promise<Uint8Array>;
+  removeCameraFile: (uri: string) => Promise<void>;
   storePhoto: (tempUri: string) => Promise<string>;
   /** Must outlive the app. */
   marker: {
@@ -36,7 +42,7 @@ const CAMERA_STUCK = 'Fotoaparát neodpovídá. Zavřete aplikaci a znovu ji ote
 export class CameraError extends Error {}
 
 export const createCamera = (deps: CameraDeps) => {
-  const { db, launch, listCameraFiles, readCameraFile, storePhoto, marker, newId, now } = deps;
+  const { db, launch, listCameraFiles, readCameraFile, removeCameraFile, storePhoto, marker, newId, now } = deps;
   let launching: (CameraMarker & { rescued: boolean }) | null = null;
   let last: Promise<unknown> = Promise.resolve();
 
@@ -65,25 +71,25 @@ export const createCamera = (deps: CameraDeps) => {
   const keep = async (opened: CameraMarker, uri: string): Promise<string> => {
     const id = await addToDraft(opened, await storePhoto(uri));
     await clearMarker();
+    await removeCameraFile(uri).catch(() => undefined);
     return id;
   };
 
-  const findPhoto = async (since: number): Promise<string | null> => {
-    // Some file systems keep the time in whole seconds.
-    const earliest = Math.floor(since / 1000) * 1000;
-    const uris = (await listCameraFiles())
-      .filter(({ size, modified }) => size > 0 && modified >= earliest)
-      .sort((a, b) => b.modified - a.modified)
-      .map(({ uri }) => uri);
-    for (const uri of uris) {
+  const findPhoto = async ({ time, knownFiles }: CameraMarker): Promise<string | null> => {
+    const files = (await listCameraFiles())
+      .filter(({ size }) => size > 0)
+      .filter(({ name, modified }) => (knownFiles ? !knownFiles.includes(name) : modified > time))
+      .sort((a, b) => b.modified - a.modified);
+    for (const { uri } of files) {
       if (endsLikeJpeg(await readCameraFile(uri))) return uri;
     }
-    return uris[0] ?? null;
+    const [largest] = files.sort((a, b) => b.size - a.size);
+    return largest?.uri ?? null;
   };
 
   /** Returns the draft with the photo, or null when there is no photo. */
   const rescue = async (opened: CameraMarker): Promise<string | null> => {
-    const uri = await findPhoto(opened.time);
+    const uri = await findPhoto(opened);
     return uri === null ? null : keep(opened, uri);
   };
 
@@ -99,7 +105,11 @@ export const createCamera = (deps: CameraDeps) => {
       await clearMarker();
       throw new CameraError(PHOTO_LOST);
     }
-    const opened = { time: now(), draftId };
+    const knownFiles = await listCameraFiles().then(
+      (files) => files.map(({ name }) => name),
+      () => null,
+    );
+    const opened = { time: now(), draftId, knownFiles };
     await marker.save(opened);
     launching = { ...opened, rescued: false };
     return { opened: launching };
@@ -126,6 +136,7 @@ export const createCamera = (deps: CameraDeps) => {
       result = await launch();
     } catch (error) {
       await exclusively(() => settleLaunch(opened, { canceled: true, assets: null }));
+      if (opened.rescued) return null;
       throw error;
     }
     return exclusively(() => settleLaunch(opened, result));

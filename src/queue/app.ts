@@ -9,7 +9,7 @@ import { once } from '../core/once';
 import { openDb } from '../data/expo-db';
 import { resetInterrupted } from '../data/receipts';
 import { createCamera } from './camera';
-import { launch, listCameraFiles, marker, readCameraFile } from './expo-camera';
+import { launch, listCameraFiles, marker, readCameraFile, removeCameraFile } from './expo-camera';
 import { deletePhoto, photoUri, readPhoto, shrinkPhoto, storePhoto } from './expo-photos';
 import { createQueue } from './queue';
 import { createWake } from './wake';
@@ -40,6 +40,7 @@ export const openApp = once(async () => {
     launch,
     listCameraFiles,
     readCameraFile,
+    removeCameraFile,
     storePhoto,
     marker,
     newId: () => uuid.v4(),

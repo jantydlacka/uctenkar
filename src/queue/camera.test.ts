@@ -24,7 +24,7 @@ const newDisk = () => ({
 });
 
 const addFile = (disk: ReturnType<typeof newDisk>, uri: string, modified: number, bytes = JPEG) =>
-  disk.cache.set(uri, { uri, size: bytes.length, modified, bytes });
+  disk.cache.set(uri, { uri, name: `name of ${uri}`, size: bytes.length, modified, bytes });
 
 /** One life of the process; what is on the `disk` and in the database outlives it. */
 const startApp = (disk = newDisk(), inDb = db) => {
@@ -34,6 +34,9 @@ const startApp = (disk = newDisk(), inDb = db) => {
     launch: jest.fn(async () => photo('camera.jpg')),
     listCameraFiles: jest.fn(async (): Promise<CameraFile[]> => [...disk.cache.values()]),
     readCameraFile: async (uri: string) => disk.cache.get(uri)?.bytes ?? new Uint8Array(),
+    removeCameraFile: jest.fn(async (uri: string) => {
+      disk.cache.delete(uri);
+    }),
     storePhoto: jest.fn(async (uri: string) => {
       disk.stored.push(uri);
       return `${disk.stored.length}-${uri}`;
@@ -71,8 +74,7 @@ const openCamera = async (app: ReturnType<typeof startApp>, draftId: string | nu
 };
 
 /** The process is killed behind the camera. */
-const killBehindCamera = async (draftId: string | null = null) => {
-  const before = startApp();
+const killBehindCamera = async (draftId: string | null = null, before = startApp()) => {
   await openCamera(before, draftId);
   return startApp(before.disk);
 };
@@ -94,8 +96,9 @@ describe('takePhoto', () => {
 
   it('leaves a marker before the camera opens', async () => {
     const app = startApp();
+    addFile(app.disk, 'old.jpeg', TIME - 1000);
     await openCamera(app, 'draft');
-    expect(app.disk.marker).toEqual({ time: TIME, draftId: 'draft' });
+    expect(app.disk.marker).toEqual({ time: TIME, draftId: 'draft', knownFiles: ['name of old.jpeg'] });
   });
 
   it('keeps the marker until the photo is recorded', async () => {
@@ -140,7 +143,10 @@ describe('takePhoto', () => {
 
   it('a photo whose file cannot be stored is rescued next time', async () => {
     const { camera, deps, disk } = startApp();
-    addFile(disk, 'camera.jpg', TIME + 5000);
+    deps.launch.mockImplementationOnce(async () => {
+      addFile(disk, 'camera.jpg', TIME + 5000);
+      return photo('camera.jpg');
+    });
     deps.storePhoto.mockRejectedValueOnce(new Error('disk full'));
     await expect(camera.takePhoto(null)).rejects.toThrow('disk full');
     expect(await drafts()).toEqual([]);
@@ -158,8 +164,11 @@ describe('takePhoto', () => {
       },
       tx: (fn) => inner.tx((inside) => fn(breaking(inside))),
     });
-    const { camera, disk } = startApp(newDisk(), breaking(db));
-    addFile(disk, 'camera.jpg', TIME + 5000);
+    const { camera, deps, disk } = startApp(newDisk(), breaking(db));
+    deps.launch.mockImplementationOnce(async () => {
+      addFile(disk, 'camera.jpg', TIME + 5000);
+      return photo('camera.jpg');
+    });
     await expect(camera.takePhoto(null)).rejects.toThrow('database is locked');
     expect(disk.stored).toHaveLength(1);
     expect(await drafts()).toEqual([]);
@@ -232,30 +241,52 @@ describe('rescuePhoto after the app was killed', () => {
     expect(disk.stored).toEqual(['whole.jpeg']);
   });
 
-  it('takes a file that does not look whole when there is no other', async () => {
+  it('takes the largest file when none looks whole', async () => {
     const { camera, disk } = await killBehindCamera();
-    addFile(disk, 'cut.jpeg', TIME + 6000, CUT_JPEG);
+    addFile(disk, 'small.jpeg', TIME + 4000, CUT_JPEG.slice(0, 2));
+    addFile(disk, 'largest.jpeg', TIME + 5000, CUT_JPEG);
+    addFile(disk, 'newest.jpeg', TIME + 6000, CUT_JPEG.slice(0, 3));
     await camera.rescuePhoto();
-    expect(disk.stored).toEqual(['cut.jpeg']);
+    expect(disk.stored).toEqual(['largest.jpeg']);
   });
 
-  it('accepts file times in whole seconds', async () => {
-    const before = startApp();
-    before.clock.time = TIME + 900;
-    await openCamera(before);
-    const { camera, disk } = startApp(before.disk);
-    addFile(disk, 'temp.jpeg', TIME);
+  it('does not depend on the clock', async () => {
+    const { camera, disk } = await killBehindCamera();
+    addFile(disk, 'temp.jpeg', TIME - 3600_000);
     await camera.rescuePhoto();
     expect(disk.stored).toEqual(['temp.jpeg']);
   });
 
   it('with only older and empty files says that the photo is lost, once', async () => {
-    const { camera, disk } = await killBehindCamera();
-    addFile(disk, 'older.jpeg', TIME - 1000);
+    const before = startApp();
+    addFile(before.disk, 'older.jpeg', TIME + 1000);
+    const { camera, disk } = await killBehindCamera(null, before);
     addFile(disk, 'empty.jpeg', TIME + 1000, new Uint8Array());
     expect(await camera.rescuePhoto()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
     expect(disk.stored).toEqual([]);
     expect(await camera.rescuePhoto()).toBeNull();
+  });
+
+  it('never takes the previous photo, taken in the same second', async () => {
+    const before = startApp();
+    addFile(before.disk, 'previous.jpeg', TIME + 100);
+    before.clock.time = TIME + 900;
+    const { camera, disk } = await killBehindCamera(null, before);
+    expect(await camera.rescuePhoto()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
+    expect(disk.stored).toEqual([]);
+  });
+
+  it.each([
+    ['refuses an older file', TIME + 900, []],
+    ['takes a newer file', TIME + 901, ['temp.jpeg']],
+  ])('%s when the files could not be listed before the launch', async (_, modified, stored) => {
+    const before = startApp();
+    before.clock.time = TIME + 900;
+    before.deps.listCameraFiles.mockRejectedValueOnce(new Error('unreadable'));
+    const { camera, disk } = await killBehindCamera(null, before);
+    addFile(disk, 'temp.jpeg', modified);
+    await camera.rescuePhoto();
+    expect(disk.stored).toEqual(stored);
   });
 
   it('a failed rescue keeps the marker for the next one', async () => {
@@ -290,7 +321,65 @@ describe('rescuePhoto after the app was killed', () => {
   });
 });
 
+describe('the file of the camera', () => {
+  it('is deleted once its photo is recorded', async () => {
+    const { camera, deps, disk } = startApp();
+    addFile(disk, 'camera.jpg', TIME + 5000);
+    deps.removeCameraFile.mockImplementation(async (uri) => {
+      expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
+      disk.cache.delete(uri);
+    });
+    await camera.takePhoto(null);
+    expect([...disk.cache.keys()]).toEqual([]);
+  });
+
+  it('is deleted after a rescue, and no other file', async () => {
+    const before = startApp();
+    addFile(before.disk, 'older.jpeg', TIME - 1000);
+    const { camera, disk } = await killBehindCamera(null, before);
+    addFile(disk, 'temp.jpeg', TIME + 5000);
+    await camera.rescuePhoto();
+    expect([...disk.cache.keys()]).toEqual(['older.jpeg']);
+  });
+
+  it('that cannot be deleted does not matter', async () => {
+    const { camera, deps } = startApp();
+    deps.removeCameraFile.mockRejectedValue(new Error('busy'));
+    expect(await camera.takePhoto(null)).toBe('new1');
+  });
+
+  it('is kept when the photo cannot be stored', async () => {
+    const { camera, deps } = startApp();
+    deps.storePhoto.mockRejectedValueOnce(new Error('disk full'));
+    await expect(camera.takePhoto(null)).rejects.toThrow('disk full');
+    expect(deps.removeCameraFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('a launch in progress', () => {
+  it('does not lose its photo to the previous one, taken in the same second', async () => {
+    const app = startApp();
+    addFile(app.disk, 'previous.jpeg', TIME + 100);
+    app.clock.time = TIME + 900;
+    const { taken, settle } = await openCamera(app);
+    await expect(app.camera.takePhoto(null)).rejects.toThrow('Zavřete aplikaci');
+    settle(photo('camera.jpg'));
+    expect(await taken).toBe('new1');
+    expect(await drafts()).toEqual([['new1', '1-camera.jpg']]);
+  });
+
+  it('that fails after its photo was rescued is not an error', async () => {
+    const app = startApp();
+    let fail: (error: Error) => void = () => undefined;
+    app.deps.launch.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const taken = app.camera.takePhoto(null);
+    await new Promise(setImmediate);
+    addFile(app.disk, 'temp.jpeg', TIME + 5000);
+    await app.camera.takePhoto(null);
+    fail(new Error('no file'));
+    expect(await taken).toBeNull();
+  });
+
   it('is not touched by rescuePhoto, not even while its photo is being stored', async () => {
     const app = startApp();
     const { taken, settle } = await openCamera(app);

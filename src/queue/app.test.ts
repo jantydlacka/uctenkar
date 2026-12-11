@@ -55,6 +55,9 @@ jest.mock('expo-file-system', () => {
     constructor(...parts: (string | { uri: string })[]) {
       this.uri = join(parts);
     }
+    get name() {
+      return this.uri.split('/').pop();
+    }
     get exists() {
       return mockDisk.has(this.uri);
     }
@@ -215,6 +218,7 @@ describe('camera of the app', () => {
     expect(draft).toEqual({ id, takenAt: '2026-06-30T23:30:00', files: [expect.any(String)] });
     expect(mockDisk.get(photoUri(draft.files[0]))).toBe(JPEG);
     expect(mockDisk.has(MARKER)).toBe(false);
+    expect(mockDisk.has('cache/ImagePicker/x.jpeg')).toBe(false);
     expect(mockLaunch).toHaveBeenCalledWith({ mediaTypes: ['images'], quality: 1 });
   });
 
@@ -228,6 +232,16 @@ describe('camera of the app', () => {
     expect(await (await (await loadApp())()).wake()).toBeNull();
     expect(await listDrafts(db)).toMatchObject([{ files: [expect.any(String)] }]);
     expect(mockDisk.has(MARKER)).toBe(false);
+  });
+
+  it('a photo of an earlier launch is not rescued', async () => {
+    mockDisk.set('cache/ImagePicker/earlier.jpeg', JPEG);
+    mockLaunch.mockReturnValue(new Promise(() => undefined));
+    void (await (await loadApp())()).takePhoto(null);
+    await untilQuiet();
+    jest.resetModules();
+    expect(await (await (await loadApp())()).wake()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
+    expect(await listDrafts(db)).toEqual([]);
   });
 
   it.each(['', '{', 'null', '{"time":"x"}'])('a damaged marker %j is ignored', async (text) => {
