@@ -20,7 +20,7 @@ const setUp = () => {
   };
   const deps = {
     newId: () => `id${++ids}`,
-    shrink: jest.fn(async (_uri: string) => 'small.jpg'),
+    shrink: jest.fn(async (_name: string): Promise<string | null> => 'small.jpg'),
     save: jest.fn(async (uri: string, name: string) => {
       const bytes = temporary.get(uri);
       if (!bytes) throw new Error(`no file ${uri}`);
@@ -51,12 +51,12 @@ describe('shrunkSize', () => {
 });
 
 describe('storePhoto', () => {
-  it('stores the smaller photo', async () => {
+  it('stores the original and nothing more', async () => {
     const { photos, stored, deps } = setUp();
     const name = await photos.storePhoto('camera.jpg');
     expect(name).toMatch(/\.jpg$/);
-    expect(stored.get(name)).toBe(JPEG);
-    expect(deps.shrink).toHaveBeenCalledWith('camera.jpg');
+    expect([...stored]).toEqual([[name, ORIGINAL]]);
+    expect(deps.shrink).not.toHaveBeenCalled();
   });
 
   it('gives every photo its own name', async () => {
@@ -64,34 +64,43 @@ describe('storePhoto', () => {
     expect(await photos.storePhoto('camera.jpg')).not.toBe(await photos.storePhoto('camera.jpg'));
   });
 
-  it('stores the original when shrinking fails', async () => {
-    const { photos, stored, deps } = setUp();
-    deps.shrink.mockRejectedValue(new Error('out of memory'));
-    expect(stored.get(await photos.storePhoto('camera.jpg'))).toBe(ORIGINAL);
-  });
-
-  it.each([
-    ['cut off', CUT_JPEG],
-    ['empty', new Uint8Array()],
-  ])('stores the original when the smaller photo is %s', async (_, bytes) => {
-    const { photos, stored, temporary } = setUp();
-    temporary.set('small.jpg', bytes);
-    expect(stored.get(await photos.storePhoto('camera.jpg'))).toBe(ORIGINAL);
-  });
-
-  it('stores the original when saving the smaller photo fails half way', async () => {
-    const { photos, stored, deps } = setUp();
-    deps.save.mockImplementationOnce(async (_, name) => {
-      stored.set(name, CUT_JPEG);
-      throw new Error('interrupted');
-    });
-    expect(stored.get(await photos.storePhoto('camera.jpg'))).toBe(ORIGINAL);
-  });
-
-  it('fails when nothing can be stored', async () => {
+  it('fails when the photo cannot be stored', async () => {
     const { photos, deps } = setUp();
     deps.save.mockRejectedValue(new Error('disk full'));
     await expect(photos.storePhoto('camera.jpg')).rejects.toThrow('disk full');
+  });
+});
+
+describe('shrinkPhoto', () => {
+  it('stores the smaller photo as a new file and keeps the original', async () => {
+    const { photos, stored, deps } = setUp();
+    stored.set('a.jpg', ORIGINAL);
+    const name = await photos.shrinkPhoto('a.jpg');
+    expect(deps.shrink).toHaveBeenCalledWith('a.jpg');
+    expect(name).not.toBe('a.jpg');
+    expect(stored.get(name ?? '')).toBe(JPEG);
+    expect(stored.get('a.jpg')).toBe(ORIGINAL);
+  });
+
+  it('does nothing with a photo small enough', async () => {
+    const { photos, stored, deps } = setUp();
+    stored.set('a.jpg', ORIGINAL);
+    deps.shrink.mockResolvedValue(null);
+    expect(await photos.shrinkPhoto('a.jpg')).toBeNull();
+    expect([...stored.keys()]).toEqual(['a.jpg']);
+  });
+
+  it.each([
+    ['shrinking fails', (t: ReturnType<typeof setUp>) => t.deps.shrink.mockRejectedValue(new Error('out of memory'))],
+    ['the copy fails', (t: ReturnType<typeof setUp>) => t.deps.save.mockRejectedValue(new Error('disk full'))],
+    ['the result is cut off', (t: ReturnType<typeof setUp>) => t.temporary.set('small.jpg', CUT_JPEG)],
+    ['the result is empty', (t: ReturnType<typeof setUp>) => t.temporary.set('small.jpg', new Uint8Array())],
+  ])('leaves only the original when %s', async (_, spoil) => {
+    const all = setUp();
+    all.stored.set('a.jpg', ORIGINAL);
+    spoil(all);
+    expect(await all.photos.shrinkPhoto('a.jpg')).toBeNull();
+    expect([...all.stored.keys()]).toEqual(['a.jpg']);
   });
 });
 

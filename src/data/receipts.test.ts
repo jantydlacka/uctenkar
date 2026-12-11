@@ -15,6 +15,7 @@ import {
   listMonths,
   monthOverview,
   notDuplicate,
+  replacePhoto,
   requestRetry,
   resetInterrupted,
   saveFailure,
@@ -697,5 +698,33 @@ describe('deleteReceipt', () => {
 
   it('refuses an unknown receipt', async () => {
     await expectRefused(() => deleteReceipt(db, 'nobody'));
+  });
+});
+
+describe('replacePhoto', () => {
+  const twoParts = async (id: string) => {
+    await createDraft(db, id, TAKEN);
+    await addPhoto(db, id, 'first.jpg');
+    await addPhoto(db, id, 'second.jpg');
+    await finishDraft(db, id);
+  };
+
+  it('keeps the order of the photos', async () => {
+    await twoParts('a');
+    await claimNext(db, []);
+    await replacePhoto(db, 'a', 'first.jpg', 'small.jpg');
+    expect((await receipt('a')).files).toEqual(['small.jpg', 'second.jpg']);
+  });
+
+  it('is refused unless the receipt is being processed and has the photo', async () => {
+    await twoParts('a');
+    const refused = (id: string, file: string) =>
+      expect(replacePhoto(db, id, file, 'small.jpg')).rejects.toBeInstanceOf(WrongStateError);
+    await refused('a', 'first.jpg');
+    await claimNext(db, []);
+    await refused('a', 'other.jpg');
+    await deleteReceipt(db, 'a');
+    await refused('a', 'first.jpg');
+    expect(await db.all('SELECT * FROM photo')).toEqual([]);
   });
 });

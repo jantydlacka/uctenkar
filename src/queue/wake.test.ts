@@ -6,7 +6,14 @@ const setUp = () => {
     jest.fn(async () => {
       order.push(name);
     });
-  const deps = { resetInterrupted: step('reset'), recoverPhoto: step('recover'), run: step('run') };
+  const deps = {
+    resetInterrupted: step('reset'),
+    rescuePhoto: jest.fn(async (): Promise<string | null> => {
+      order.push('rescue');
+      return null;
+    }),
+    run: step('run'),
+  };
   return { deps, order, wake: createWake(deps) };
 };
 
@@ -14,7 +21,7 @@ describe('wake', () => {
   it('called twice resets interrupted receipts once, before anything is sent', async () => {
     const { wake, order } = setUp();
     await Promise.all([wake(), wake()]);
-    expect(order).toEqual(['reset', 'recover', 'recover', 'run', 'run']);
+    expect(order).toEqual(['reset', 'rescue', 'rescue', 'run', 'run']);
     await wake();
     expect(order.filter((name) => name === 'reset')).toHaveLength(1);
     expect(order.filter((name) => name === 'run')).toHaveLength(3);
@@ -32,13 +39,20 @@ describe('wake', () => {
     await expect(wake()).rejects.toThrow('no database');
     expect(order).toEqual([]);
     await wake();
-    expect(order).toEqual(['reset', 'recover', 'run']);
+    expect(order).toEqual(['reset', 'rescue', 'run']);
   });
 
-  it('a photo that cannot be recovered is reported and the queue still runs', async () => {
+  it('passes on the message about a lost photo', async () => {
+    const { wake, deps } = setUp();
+    deps.rescuePhoto.mockResolvedValueOnce('lost');
+    expect(await wake()).toBe('lost');
+    expect(deps.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('a photo that cannot be rescued now is reported and the queue still runs', async () => {
     const { wake, deps, order } = setUp();
-    deps.recoverPhoto.mockRejectedValueOnce(new Error('disk full'));
-    expect(await wake()).toBe('Poslední fotku se nepodařilo uložit. Vyfoťte ji prosím znovu.');
+    deps.rescuePhoto.mockRejectedValueOnce(new Error('disk full'));
+    expect(await wake()).toBe('Poslední fotku se zatím nepodařilo uložit.');
     expect(order).toEqual(['reset', 'run']);
   });
 });

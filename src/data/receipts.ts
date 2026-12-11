@@ -62,6 +62,16 @@ export const addPhoto = (db: Db, id: string, file: string): Promise<void> =>
     [file, id],
   );
 
+/** Only while the receipt is being processed. */
+export const replacePhoto = (db: Db, id: string, oldFile: string, newFile: string): Promise<void> =>
+  changeOrThrow(
+    db,
+    `UPDATE photo SET file = ? WHERE receipt_id = ? AND file = ?
+       AND EXISTS (SELECT 1 FROM receipt WHERE id = photo.receipt_id AND status = 'processing')
+     RETURNING receipt_id`,
+    [newFile, id, oldFile],
+  );
+
 export const finishDraft = (db: Db, id: string): Promise<void> =>
   changeOrThrow(
     db,

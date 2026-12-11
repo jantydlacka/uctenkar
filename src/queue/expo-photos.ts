@@ -8,26 +8,25 @@ const directory = () => new Directory(Paths.document, 'photos');
 const photoFile = (name: string) => new File(directory(), name);
 
 /** Loading already turns the photo by its EXIF orientation; the result has no EXIF. */
-const shrink = async (uri: string): Promise<string> => {
-  const context = ImageManipulator.manipulate(uri);
+const shrink = async (name: string): Promise<string | null> => {
+  const context = ImageManipulator.manipulate(photoFile(name).uri);
   try {
-    let image = await context.renderAsync();
-    const size = shrunkSize(image.width, image.height);
-    if (size) {
-      image.release();
-      image = await context.resize(size).renderAsync();
-    }
+    const original = await context.renderAsync();
+    const size = shrunkSize(original.width, original.height);
+    original.release();
+    if (!size) return null;
+    const smaller = await context.resize(size).renderAsync();
     try {
-      return (await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 })).uri;
+      return (await smaller.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 })).uri;
     } finally {
-      image.release();
+      smaller.release();
     }
   } finally {
     context.release();
   }
 };
 
-export const { storePhoto, readPhoto, deletePhoto } = createPhotos({
+export const { storePhoto, shrinkPhoto, readPhoto, deletePhoto } = createPhotos({
   newId: () => uuid.v4(),
   shrink,
   save: async (uri, name) => {

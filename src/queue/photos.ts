@@ -1,7 +1,7 @@
 export type PhotoDeps = {
   newId: () => string;
-  /** Makes a temporary JPEG no larger than needed and returns its URI. */
-  shrink: (uri: string) => Promise<string>;
+  /** Makes a temporary smaller JPEG and returns its URI; null when the photo is small enough. */
+  shrink: (name: string) => Promise<string | null>;
   /** Copies a file among the stored photos; never overwrites one. */
   save: (uri: string, name: string) => Promise<void>;
   readBytes: (name: string) => Promise<Uint8Array>;
@@ -19,26 +19,15 @@ export const shrunkSize = (width: number, height: number): { width: number } | {
 
 const startsLikeJpeg = (base64: string): boolean => base64.startsWith('/9j/');
 
-const endsLikeJpeg = (bytes: Uint8Array): boolean =>
+export const endsLikeJpeg = (bytes: Uint8Array): boolean =>
   bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
 
 export const createPhotos = ({ newId, shrink, save, readBytes, readBase64, remove }: PhotoDeps) => {
-  const saveAsNew = async (uri: string): Promise<string> => {
-    const name = `${newId()}.jpg`;
-    await save(uri, name);
-    return name;
-  };
-
-  /** Returns the file name. Throws only when not even the original can be stored. */
+  /** Keeps the original under a new name, which it returns. */
   const storePhoto = async (tempUri: string): Promise<string> => {
-    try {
-      const name = await saveAsNew(await shrink(tempUri));
-      // The image library does not report a file cut off by a full disk.
-      if (endsLikeJpeg(await readBytes(name))) return name;
-    } catch {
-      // The original is stored below.
-    }
-    return saveAsNew(tempUri);
+    const name = `${newId()}.jpg`;
+    await save(tempUri, name);
+    return name;
   };
 
   /** Throws unless the file is a JPEG, the only format that is sent. */
@@ -57,5 +46,21 @@ export const createPhotos = ({ newId, shrink, save, readBytes, readBase64, remov
     }
   };
 
-  return { storePhoto, readPhoto, deletePhoto };
+  /** Returns the name of a new smaller photo; null when the original has to do. */
+  const shrinkPhoto = async (name: string): Promise<string | null> => {
+    try {
+      const tempUri = await shrink(name);
+      if (tempUri === null) return null;
+      const smaller = `${newId()}.jpg`;
+      await save(tempUri, smaller);
+      // The image library does not report a file cut off by a full disk.
+      if (endsLikeJpeg(await readBytes(smaller))) return smaller;
+      await deletePhoto(smaller);
+    } catch {
+      // The original is still there.
+    }
+    return null;
+  };
+
+  return { storePhoto, shrinkPhoto, readPhoto, deletePhoto };
 };
