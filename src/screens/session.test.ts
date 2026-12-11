@@ -1,0 +1,467 @@
+import { claimNext, countPending, createDraft, addPhoto, getReceipt, listDrafts, saveFailure, saveTranscript } from '../data/receipts';
+import { makeReceipt } from '../core/testReceipt';
+import type { Db } from '../data/db';
+import { openTestDb } from '../data/test-db';
+import { CameraError } from '../queue/camera';
+import type { QueueState } from '../queue/queue';
+import { createSession } from './session';
+
+const IDLE: QueueState = { running: false, message: null };
+const RELEASE_MS = 5000;
+
+const deferred = <T>() => {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+};
+
+const settle = async () => {
+  for (let i = 0; i < 20; i += 1) await new Promise(setImmediate);
+};
+
+let db: Db;
+beforeEach(async () => {
+  db = await openTestDb();
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+const setUp = () => {
+  let publish: (state: QueueState) => void = () => undefined;
+  const app = {
+    db,
+    wake: jest.fn<Promise<string | null>, []>().mockResolvedValue(null),
+    subscribe: jest.fn((listener: (state: QueueState) => void) => {
+      publish = listener;
+      listener(IDLE);
+      return () => undefined;
+    }),
+    takePhoto: jest.fn<Promise<string | null>, [string | null]>().mockResolvedValue(null),
+    deletePhoto: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+    photoUri: (name: string) => `file:///${name}`,
+  };
+  const keys = {
+    load: jest.fn<Promise<string | null>, []>().mockResolvedValue('stored-key'),
+    save: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+    remove: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
+    check: jest.fn<Promise<'ok' | 'invalid' | 'offline'>, [string]>().mockResolvedValue('ok'),
+  };
+  const session = createSession(app, keys);
+  return { app, keys, session, queue: (state: QueueState) => publish(state), messages: () => session.getState().messages };
+};
+
+const draft = async (id: string) => {
+  await createDraft(db, id, '2026-03-20T12:00:00');
+  await addPhoto(db, id, `${id}-1.jpg`);
+  await addPhoto(db, id, `${id}-2.jpg`);
+};
+
+describe('start', () => {
+  it('subscribes and wakes once, and reads whether there is a key', async () => {
+    const { app, session } = setUp();
+    session.start();
+    await settle();
+    expect(app.subscribe).toHaveBeenCalledTimes(1);
+    expect(app.wake).toHaveBeenCalledTimes(1);
+    expect(session.getState().key).toBe('saved');
+  });
+
+  it.each([
+    [() => Promise.resolve(null), 'missing'],
+    [() => Promise.resolve(''), 'missing'],
+    [() => Promise.reject(new Error('locked')), 'unreadable'],
+  ])('%s is a key that is %s', async (load, expected) => {
+    const { keys, session } = setUp();
+    keys.load.mockImplementation(load);
+    session.start();
+    await settle();
+    expect(session.getState().key).toBe(expected);
+  });
+});
+
+describe('subscribe', () => {
+  it('tells about every change until unsubscribed', () => {
+    const { session, queue } = setUp();
+    session.start();
+    const listener = jest.fn();
+    const unsubscribe = session.subscribe(listener);
+    queue({ running: true, message: null });
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    queue(IDLE);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('every queue state, even an equal one, makes the screens load again', () => {
+    const { session, queue } = setUp();
+    session.start();
+    const { revision } = session.getState();
+    queue(IDLE);
+    queue(IDLE);
+    expect(session.getState().revision).toBe(revision + 2);
+  });
+});
+
+describe('messages', () => {
+  it('of the queue stays until the next state', () => {
+    const { session, queue, messages } = setUp();
+    session.start();
+    queue({ running: false, message: 'Nejde se připojit k internetu.' });
+    expect(messages().queue).toBe('Nejde se připojit k internetu.');
+    queue({ running: true, message: null });
+    expect(messages().queue).toBeNull();
+  });
+
+  it('closed by the user are gone, the others stay', () => {
+    const { app, session, queue, messages } = setUp();
+    app.wake.mockResolvedValue('x');
+    session.start();
+    queue({ running: false, message: 'q' });
+    session.dismiss('queue');
+    expect(messages().queue).toBeNull();
+  });
+
+  it('what wake returns stays although a later wake has nothing to say', async () => {
+    const { app, session, messages } = setUp();
+    app.wake.mockResolvedValueOnce('Poslední fotka se neuložila.');
+    await session.wake();
+    await session.wake();
+    expect(messages().rescue).toBe('Poslední fotka se neuložila.');
+  });
+
+  it('what wake rejects with is Czech and stays until a wake succeeds', async () => {
+    const { app, session, messages } = setUp();
+    app.wake.mockRejectedValueOnce(new Error('SQLITE_IOERR'));
+    await session.wake();
+    expect(messages().wake).toBe('Data v telefonu nejde načíst. Účtenky se teď neodesílají.');
+    await session.wake();
+    expect(messages().wake).toBeNull();
+  });
+
+  it('a wake makes the screens load again, it may have rescued a draft', async () => {
+    const { session } = setUp();
+    const { revision } = session.getState();
+    await session.wake();
+    expect(session.getState().revision).toBeGreaterThan(revision);
+  });
+});
+
+describe('takePhoto', () => {
+  it('two taps open the camera once', async () => {
+    const { app, session } = setUp();
+    const camera = deferred<string | null>();
+    app.takePhoto.mockReturnValue(camera.promise);
+    void session.takePhoto(null);
+    void session.takePhoto(null);
+    expect(app.takePhoto).toHaveBeenCalledTimes(1);
+    expect(session.getState().photographing).toBe(true);
+    camera.resolve('a');
+    await settle();
+    expect(session.getState().photographing).toBe(false);
+    void session.takePhoto('a');
+    expect(app.takePhoto).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on with the returned draft, not with the one it was called for', async () => {
+    const { app, session } = setUp();
+    app.takePhoto.mockResolvedValue('other');
+    await session.takePhoto('a');
+    expect(session.getState().photographedDraftId).toBe('other');
+  });
+
+  it('without a photo claims nothing', async () => {
+    const { session, messages } = setUp();
+    await session.takePhoto(null);
+    expect(session.getState().photographedDraftId).toBeNull();
+    expect(messages().action).toBeNull();
+    expect(await listDrafts(db)).toEqual([]);
+  });
+
+  it.each([
+    [new CameraError('Vyfoťte ji znovu.'), 'Vyfoťte ji znovu.'],
+    [new Error('ENOSPC'), 'Fotku se nepodařilo uložit. Zkuste to prosím znovu.'],
+  ])('%s is shown and the camera can be opened again', async (error, expected) => {
+    const { app, session, messages } = setUp();
+    app.takePhoto.mockRejectedValueOnce(error);
+    await session.takePhoto(null);
+    expect(messages().action).toBe(expected);
+    expect(session.getState().photographing).toBe(false);
+  });
+
+  it('meanwhile a draft cannot be finished, the photo would miss it', async () => {
+    const { app, session } = setUp();
+    await draft('a');
+    app.takePhoto.mockReturnValue(new Promise(() => undefined));
+    void session.takePhoto('a');
+    await session.finishDraft('a');
+    await session.remove('a');
+    expect(await listDrafts(db)).toHaveLength(1);
+  });
+});
+
+describe('a camera that never answers', () => {
+  const hang = () => {
+    jest.useFakeTimers();
+    const all = setUp();
+    all.app.takePhoto.mockReturnValueOnce(new Promise(() => undefined));
+    void all.session.takePhoto(null);
+    return all;
+  };
+
+  it('can be opened again some time after the return to the app', () => {
+    const { app, session } = hang();
+    session.onAppState('background');
+    session.onAppState('active');
+    jest.advanceTimersByTime(RELEASE_MS - 1);
+    expect(session.getState().photographing).toBe(true);
+    jest.advanceTimersByTime(1);
+    expect(session.getState().photographing).toBe(false);
+    void session.takePhoto(null);
+    expect(app.takePhoto).toHaveBeenCalledTimes(2);
+  });
+
+  it('is waited for while the camera is in front', () => {
+    const { session } = hang();
+    session.onAppState('active');
+    session.onAppState('background');
+    jest.advanceTimersByTime(RELEASE_MS);
+    expect(session.getState().photographing).toBe(true);
+  });
+
+  it('is not confused with one opened right after the return to the app', () => {
+    jest.useFakeTimers();
+    const { app, session } = setUp();
+    app.takePhoto.mockReturnValue(new Promise(() => undefined));
+    session.onAppState('active');
+    void session.takePhoto(null);
+    jest.advanceTimersByTime(RELEASE_MS);
+    expect(session.getState().photographing).toBe(true);
+  });
+
+  it('and answers late does not release the next one', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const { app, session } = setUp();
+    const late = deferred<string | null>();
+    app.takePhoto.mockReturnValueOnce(late.promise).mockReturnValueOnce(new Promise(() => undefined));
+    void session.takePhoto(null);
+    session.onAppState('active');
+    jest.advanceTimersByTime(RELEASE_MS);
+    void session.takePhoto(null);
+    late.resolve(null);
+    await settle();
+    expect(session.getState().photographing).toBe(true);
+  });
+});
+
+describe('onAppState', () => {
+  it('wakes on every return to the foreground only', () => {
+    const { app, session } = setUp();
+    session.onAppState('background');
+    session.onAppState('inactive');
+    expect(app.wake).not.toHaveBeenCalled();
+    session.onAppState('active');
+    session.onAppState('active');
+    expect(app.wake).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('actions', () => {
+  const addError = async (id: string) => {
+    await draft(id);
+    await db.run("UPDATE receipt SET status = 'pending' WHERE id = ?", [id]);
+    await claimNext(db, []);
+    await saveFailure(db, id, 'x', 'permanent');
+  };
+
+  it('finishDraft sends it', async () => {
+    const { app, session } = setUp();
+    await draft('a');
+    await session.finishDraft('a');
+    expect(await listDrafts(db)).toEqual([]);
+    expect(await countPending(db)).toBe(1);
+    expect(app.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('retry sends it again', async () => {
+    const { app, session } = setUp();
+    await addError('a');
+    await session.retry('a');
+    expect((await getReceipt(db, 'a'))?.status).toBe('pending');
+    expect(app.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('two taps do it once, without an error', async () => {
+    const { app, session, messages } = setUp();
+    await addError('a');
+    await Promise.all([session.retry('a'), session.retry('a')]);
+    expect(app.wake).toHaveBeenCalledTimes(1);
+    expect(messages().action).toBeNull();
+    expect(session.getState().busy).toBe(false);
+  });
+
+  it('one that is not allowed any more says so and sends nothing', async () => {
+    const { app, session, messages } = setUp();
+    await session.retry('gone');
+    expect(messages().action).toBe('S účtenkou to teď nejde udělat.');
+    expect(app.wake).not.toHaveBeenCalled();
+  });
+
+  it('a database error is not shown in English; the next action replaces the message', async () => {
+    const { session, messages } = setUp();
+    await draft('a');
+    const tx = jest.spyOn(db, 'tx').mockRejectedValueOnce(new Error('SQLITE_FULL'));
+    await session.remove('a');
+    expect(messages().action).toBe('Nepodařilo se to. Zkuste to prosím znovu.');
+    tx.mockRestore();
+    await session.remove('a');
+    expect(messages().action).toBeNull();
+  });
+
+  it('remove deletes the receipt, then all its photos', async () => {
+    const { app, session } = setUp();
+    await draft('a');
+    const seen: number[] = [];
+    app.deletePhoto.mockImplementation(async () => {
+      seen.push((await listDrafts(db)).length);
+    });
+    await session.remove('a');
+    expect(app.deletePhoto.mock.calls).toEqual([['a-1.jpg'], ['a-2.jpg']]);
+    expect(seen).toEqual([0, 0]);
+  });
+
+  it('a receipt that could not be deleted keeps its photos', async () => {
+    const { app, session } = setUp();
+    await draft('a');
+    jest.spyOn(db, 'tx').mockRejectedValueOnce(new Error('x'));
+    await session.remove('a');
+    expect(app.deletePhoto).not.toHaveBeenCalled();
+  });
+
+  it('confirm and notDuplicate change the receipt', async () => {
+    const { session } = setUp();
+    for (const id of ['a', 'b']) {
+      await draft(id);
+      await db.run("UPDATE receipt SET status = 'pending' WHERE id = ?", [id]);
+      await claimNext(db, []);
+      await saveTranscript(db, id, makeReceipt(), {
+        findings: [{ check: 'x', text: 'x', severity: 'error' }],
+        skipped: [],
+      });
+    }
+    await session.confirm('a');
+    expect((await getReceipt(db, 'a'))?.status).toBe('done');
+    expect((await getReceipt(db, 'b'))?.duplicateOf).toBe('a');
+    await session.notDuplicate('b');
+    expect((await getReceipt(db, 'b'))?.duplicateOf).toBeNull();
+  });
+
+  it('make the screens load again', async () => {
+    const { session } = setUp();
+    await draft('a');
+    const { revision } = session.getState();
+    await session.remove('a');
+    expect(session.getState().revision).toBeGreaterThan(revision);
+  });
+});
+
+describe('key', () => {
+  const KEY = 'sk-test';
+
+  it('that works is saved without spaces around and receipts are sent', async () => {
+    const { app, keys, session } = setUp();
+    expect(await session.submitKey(` ${KEY}\n`)).toBe(true);
+    expect(keys.check).toHaveBeenCalledWith(KEY);
+    expect(keys.save).toHaveBeenCalledWith(KEY);
+    expect(session.getState()).toMatchObject({ key: 'saved', keyResult: 'saved' });
+    expect(app.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('that is invalid is not saved, the old one stays', async () => {
+    const { app, keys, session } = setUp();
+    session.start();
+    await settle();
+    app.wake.mockClear();
+    keys.check.mockResolvedValue('invalid');
+    expect(await session.submitKey(KEY)).toBe(false);
+    expect(keys.save).not.toHaveBeenCalled();
+    expect(session.getState()).toMatchObject({ key: 'saved', keyResult: 'invalid' });
+    expect(app.wake).not.toHaveBeenCalled();
+  });
+
+  it('that could not be verified is saved only when the user says so', async () => {
+    const { keys, session } = setUp();
+    keys.check.mockResolvedValue('offline');
+    expect(await session.submitKey(KEY)).toBe(false);
+    expect(keys.save).not.toHaveBeenCalled();
+    expect(session.getState().keyResult).toBe('unverified');
+    expect(await session.saveUnverifiedKey(KEY)).toBe(true);
+    expect(keys.save).toHaveBeenCalledWith(KEY);
+    expect(session.getState()).toMatchObject({ key: 'saved', keyResult: 'savedUnverified' });
+  });
+
+  it('is saved unverified only after an attempt to verify it', async () => {
+    const { keys, session } = setUp();
+    keys.check.mockResolvedValue('offline');
+    await session.submitKey(KEY);
+    session.forgetKeyResult();
+    expect(await session.saveUnverifiedKey('another')).toBe(false);
+    expect(keys.save).not.toHaveBeenCalled();
+  });
+
+  it('that is blank is not even checked', async () => {
+    const { keys, session } = setUp();
+    expect(await session.submitKey('  ')).toBe(false);
+    expect(keys.check).not.toHaveBeenCalled();
+  });
+
+  it('submitted twice is checked once; its result is not forgotten meanwhile', async () => {
+    const { keys, session } = setUp();
+    const check = deferred<'ok'>();
+    keys.check.mockReturnValue(check.promise);
+    const first = session.submitKey(KEY);
+    expect(await session.submitKey(KEY)).toBe(false);
+    session.forgetKeyResult();
+    expect(session.getState().keyResult).toBe('checking');
+    check.resolve('ok');
+    expect(await first).toBe(true);
+    expect(keys.check).toHaveBeenCalledTimes(1);
+  });
+
+  it('that cannot be stored is reported and nothing is claimed', async () => {
+    const { app, keys, session } = setUp();
+    keys.load.mockResolvedValue(null);
+    session.start();
+    await settle();
+    app.wake.mockClear();
+    keys.save.mockRejectedValue(new Error('keystore'));
+    expect(await session.submitKey(KEY)).toBe(false);
+    expect(session.getState()).toMatchObject({ key: 'missing', keyResult: 'notSaved' });
+    expect(app.wake).not.toHaveBeenCalled();
+  });
+
+  it('can be removed', async () => {
+    const { session } = setUp();
+    await session.removeKey();
+    expect(session.getState()).toMatchObject({ key: 'missing', keyResult: 'removed' });
+  });
+
+  it('that cannot be removed stays', async () => {
+    const { keys, session } = setUp();
+    session.start();
+    await settle();
+    keys.remove.mockRejectedValue(new Error('keystore'));
+    await session.removeKey();
+    expect(session.getState()).toMatchObject({ key: 'saved', keyResult: 'notRemoved' });
+  });
+
+  it('never stands in the state', async () => {
+    const { session } = setUp();
+    await session.submitKey(KEY);
+    expect(JSON.stringify(session.getState())).not.toContain(KEY);
+  });
+});

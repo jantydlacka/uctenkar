@@ -1,0 +1,229 @@
+import { confirmReview, deleteReceipt, finishDraft, notDuplicate, requestRetry } from '../data/receipts';
+import type { openApp } from '../queue/app';
+import { errorText } from './errorText';
+import { NO_MESSAGES } from './messages';
+import type { Messages, MessageSource } from './messages';
+
+type App = Awaited<ReturnType<typeof openApp>>;
+
+export type Keys = {
+  load: () => Promise<string | null>;
+  save: (key: string) => Promise<void>;
+  remove: () => Promise<void>;
+  /** Never throws. */
+  check: (key: string) => Promise<'ok' | 'invalid' | 'offline'>;
+};
+
+export type KeyResult =
+  | 'checking'
+  | 'invalid'
+  | 'unverified'
+  | 'saved'
+  | 'savedUnverified'
+  | 'notSaved'
+  | 'removed'
+  | 'notRemoved';
+
+export type SessionState = {
+  /** Whether the queue is sending receipts. */
+  running: boolean;
+  messages: Messages;
+  /** An action of the user is being carried out. */
+  busy: boolean;
+  photographing: boolean;
+  /** The draft which got the last photo. */
+  photographedDraftId: string | null;
+  key: 'unknown' | 'saved' | 'missing' | 'unreadable';
+  /** How the last change of the key ended. */
+  keyResult: KeyResult | null;
+  /** Grows whenever the data may have changed. */
+  revision: number;
+};
+
+export type Session = ReturnType<typeof createSession>;
+
+const WAKE_FAILED = 'Data v telefonu nejde načíst. Účtenky se teď neodesílají.';
+const PHOTO_FAILED = 'Fotku se nepodařilo uložit. Zkuste to prosím znovu.';
+const ACTION_FAILED = 'Nepodařilo se to. Zkuste to prosím znovu.';
+
+/** How long the camera may stay silent after the return to the app. */
+const CAMERA_PATIENCE_MS = 5000;
+
+/** Outlives every screen, so that nothing it has to say gets lost with one. */
+export const createSession = (app: App, keys: Keys) => {
+  const { db, photoUri } = app;
+  let state: SessionState = {
+    running: false,
+    messages: NO_MESSAGES,
+    busy: false,
+    photographing: false,
+    photographedDraftId: null,
+    key: 'unknown',
+    keyResult: null,
+    revision: 0,
+  };
+  let launch: object | null = null;
+  let cameraTimer: ReturnType<typeof setTimeout> | undefined;
+  const listeners = new Set<() => void>();
+
+  const update = (patch: Partial<SessionState>): void => {
+    state = { ...state, ...patch };
+    listeners.forEach((listener) => listener());
+  };
+
+  const dataChanged = () => ({ revision: state.revision + 1 });
+
+  const withMessage = (source: MessageSource, text: string | null) => ({
+    messages: { ...state.messages, [source]: text },
+  });
+
+  const dismiss = (source: MessageSource): void => update(withMessage(source, null));
+
+  const wake = async (): Promise<void> => {
+    try {
+      const message = await app.wake();
+      if (message !== null) update(withMessage('rescue', message));
+      update({ ...withMessage('wake', null), ...dataChanged() });
+    } catch (error) {
+      update({ ...withMessage('wake', errorText(error, WAKE_FAILED)), ...dataChanged() });
+    }
+  };
+
+  const isOccupied = () => state.busy || state.photographing;
+
+  const perform = async (action: () => Promise<void>): Promise<void> => {
+    if (isOccupied()) return;
+    update({ busy: true, ...withMessage('action', null) });
+    try {
+      await action();
+    } catch (error) {
+      update(withMessage('action', errorText(error, ACTION_FAILED)));
+    }
+    update({ busy: false, ...dataChanged() });
+  };
+
+  /** `draftId` is null for a new receipt. */
+  const takePhoto = async (draftId: string | null): Promise<void> => {
+    if (isOccupied()) return;
+    const mine = {};
+    launch = mine;
+    update({ photographing: true, ...withMessage('action', null) });
+    try {
+      const photographed = await app.takePhoto(draftId);
+      if (photographed !== null) update({ photographedDraftId: photographed });
+    } catch (error) {
+      update(withMessage('action', errorText(error, PHOTO_FAILED)));
+    }
+    if (launch === mine) {
+      clearTimeout(cameraTimer);
+      update({ photographing: false });
+    }
+    update(dataChanged());
+  };
+
+  /** Android may lose the answer of the camera; only opening it again then saves the photo or explains. */
+  const stopWaitingForCamera = (): void => {
+    launch = null;
+    update({ photographing: false });
+  };
+
+  const onAppState = (appState: string): void => {
+    clearTimeout(cameraTimer);
+    if (appState !== 'active') return;
+    if (state.photographing) cameraTimer = setTimeout(stopWaitingForCamera, CAMERA_PATIENCE_MS);
+    void wake();
+  };
+
+  const readKey = async (): Promise<void> => {
+    try {
+      update({ key: (await keys.load()) ? 'saved' : 'missing' });
+    } catch {
+      update({ key: 'unreadable' });
+    }
+  };
+
+  const storeKey = async (key: string, saved: KeyResult): Promise<boolean> => {
+    try {
+      await keys.save(key);
+    } catch {
+      update({ keyResult: 'notSaved' });
+      return false;
+    }
+    update({ key: 'saved', keyResult: saved });
+    void wake();
+    return true;
+  };
+
+  /** Returns whether the key was saved. */
+  const submitKey = async (text: string): Promise<boolean> => {
+    const key = text.trim();
+    if (key === '' || state.keyResult === 'checking') return false;
+    update({ keyResult: 'checking' });
+    const result = await keys.check(key);
+    if (result === 'ok') return storeKey(key, 'saved');
+    update({ keyResult: result === 'invalid' ? 'invalid' : 'unverified' });
+    return false;
+  };
+
+  /** Returns whether the key was saved. */
+  const saveUnverifiedKey = async (text: string): Promise<boolean> =>
+    state.keyResult === 'unverified' && storeKey(text.trim(), 'savedUnverified');
+
+  const removeKey = async (): Promise<void> => {
+    try {
+      await keys.remove();
+      update({ key: 'missing', keyResult: 'removed' });
+    } catch {
+      update({ keyResult: 'notRemoved' });
+    }
+  };
+
+  const forgetKeyResult = (): void => {
+    if (state.keyResult !== null && state.keyResult !== 'checking') update({ keyResult: null });
+  };
+
+  const start = (): void => {
+    app.subscribe(({ running, message }) =>
+      update({ running, ...withMessage('queue', message), ...dataChanged() }),
+    );
+    void readKey();
+    void wake();
+  };
+
+  return {
+    db,
+    photoUri,
+    start,
+    onAppState,
+    wake,
+    dismiss,
+    takePhoto,
+    submitKey,
+    saveUnverifiedKey,
+    removeKey,
+    forgetKeyResult,
+    getState: () => state,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    finishDraft: (id: string) =>
+      perform(async () => {
+        await finishDraft(db, id);
+        void wake();
+      }),
+    retry: (id: string) =>
+      perform(async () => {
+        await requestRetry(db, id);
+        void wake();
+      }),
+    confirm: (id: string) => perform(() => confirmReview(db, id)),
+    notDuplicate: (id: string) => perform(() => notDuplicate(db, id)),
+    remove: (id: string) =>
+      perform(async () => {
+        for (const file of await deleteReceipt(db, id)) await app.deletePhoto(file);
+      }),
+  };
+};
