@@ -14,6 +14,7 @@
   "dependencies": {
     "expo": "~57.0.34",
     "expo-constants": "~57.0.25",
+    "expo-document-picker": "~57.0.3",
     "expo-file-system": "~57.0.7",
     "expo-image-manipulator": "~57.0.23",
     "expo-image-picker": "~57.0.22",
@@ -21,8 +22,10 @@
     "expo-linking": "~57.0.14",
     "expo-router": "~57.0.32",
     "expo-secure-store": "~57.0.4",
+    "expo-sharing": "~57.0.27",
     "expo-sqlite": "~57.0.7",
     "expo-status-bar": "~57.0.1",
+    "fflate": "^0.8.4",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.3",

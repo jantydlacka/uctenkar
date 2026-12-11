@@ -6,7 +6,11 @@ import { CameraError } from '../queue/camera';
 import type { Photographed } from '../queue/camera';
 import type { WakeReport } from '../queue/wake';
 import type { QueueState } from '../queue/queue';
+import { BackupError } from '../transfer/backup';
+import type { ImportPlan } from '../transfer/backup';
+import type { ImportResult, Progress } from '../transfer/transfer';
 import { createSession } from './session';
+import type { ChosenBackup } from './session';
 
 const IDLE: QueueState = { running: false, message: null };
 const QUIET: WakeReport = { message: null, unsaved: null };
@@ -55,8 +59,12 @@ const setUp = () => {
     remove: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
     check: jest.fn<Promise<'ok' | 'invalid' | 'offline'>, [string]>().mockResolvedValue('ok'),
   };
-  const session = createSession(app, keys);
-  return { app, keys, session, queue: (state: QueueState) => publish(state), messages: () => session.getState().messages };
+  const backups = {
+    exportBackup: jest.fn<Promise<number>, [Progress]>().mockResolvedValue(3),
+    chooseBackup: jest.fn<Promise<ChosenBackup | null>, [Progress]>().mockResolvedValue(null),
+  };
+  const session = createSession(app, keys, backups);
+  return { app, keys, backups, session, queue: (state: QueueState) => publish(state), messages: () => session.getState().messages };
 };
 
 const draft = async (id: string) => {
@@ -534,5 +542,150 @@ describe('key', () => {
     const { session } = setUp();
     await session.submitKey(KEY);
     expect(JSON.stringify(session.getState())).not.toContain(KEY);
+  });
+});
+
+describe('backup', () => {
+  const plan = (patch: Partial<ImportPlan> = {}): ImportPlan => ({ receipts: 3, added: [], skipped: 1, paid: 1, ...patch });
+  const twoNew = () => plan({ added: [{} as ImportPlan['added'][number], {} as ImportPlan['added'][number]] });
+  const chosen = (chosenPlan = twoNew()) => ({
+    plan: chosenPlan,
+    importIt: jest.fn<Promise<ImportResult>, [Progress]>().mockResolvedValue({ added: 2, skipped: 1, paid: 1 }),
+    discard: jest.fn(),
+  });
+
+  it('exports with progress and says how many receipts it holds', async () => {
+    const { backups, session } = setUp();
+    const exporting = deferred<number>();
+    backups.exportBackup.mockReturnValue(exporting.promise);
+    const done = session.exportBackup();
+    expect(session.getState().transfer.busy).toBe(true);
+    backups.exportBackup.mock.calls[0][0](1, 4);
+    expect(session.getState().transfer.text).toBe('Připravuji zálohu… 25 %');
+    void session.exportBackup();
+    exporting.resolve(3);
+    await done;
+    expect(backups.exportBackup).toHaveBeenCalledTimes(1);
+    expect(session.getState().transfer).toEqual({ busy: false, plan: null, text: 'Záloha je připravená. Účtenek v ní: 3.' });
+  });
+
+  it('says why an export failed, in Czech', async () => {
+    const { backups, session } = setUp();
+    backups.exportBackup.mockRejectedValueOnce(new BackupError('Záloha je příliš velká.'));
+    await session.exportBackup();
+    expect(session.getState().transfer.text).toBe('Záloha je příliš velká.');
+    backups.exportBackup.mockRejectedValueOnce(new Error('ENOSPC'));
+    await session.exportBackup();
+    expect(session.getState().transfer).toMatchObject({ busy: false, text: 'Zálohu se nepodařilo vytvořit.' });
+  });
+
+  it('imports only after the user confirms what will happen, then sends', async () => {
+    const { app, backups, session } = setUp();
+    const backup = chosen();
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    expect(session.getState().transfer).toMatchObject({ busy: false, plan: backup.plan });
+    expect(backup.importIt).not.toHaveBeenCalled();
+    const before = session.getState().revision;
+    await session.confirmImport();
+    expect(backup.importIt).toHaveBeenCalledTimes(1);
+    expect(session.getState().transfer).toEqual({
+      busy: false,
+      plan: null,
+      text: 'Import je hotový. Přidáno: 2. Přeskočeno, už v aplikaci: 1. Pošle se k placenému přepisu: 1.',
+    });
+    expect(session.getState().revision).toBeGreaterThan(before);
+    expect(app.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirmed twice imports once', async () => {
+    const { backups, session } = setUp();
+    const backup = chosen();
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    await Promise.all([session.confirmImport(), session.confirmImport()]);
+    expect(backup.importIt).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancelled imports nothing and lets the file go', async () => {
+    const { backups, session } = setUp();
+    const backup = chosen();
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    session.cancelImport();
+    expect(backup.discard).toHaveBeenCalledTimes(1);
+    expect(session.getState().transfer).toEqual({ busy: false, plan: null, text: null });
+    await session.confirmImport();
+    expect(backup.importIt).not.toHaveBeenCalled();
+  });
+
+  it('does not ask when nothing is new', async () => {
+    const { app, backups, session } = setUp();
+    const backup = chosen(plan({ skipped: 3, paid: 0 }));
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    expect(backup.discard).toHaveBeenCalledTimes(1);
+    expect(session.getState().transfer).toEqual({
+      busy: false,
+      plan: null,
+      text: 'Všechny účtenky ze zálohy už v aplikaci jsou. Nic se nepřidalo.',
+    });
+    expect(app.wake).not.toHaveBeenCalled();
+  });
+
+  it('says nothing when no file was chosen', async () => {
+    const { session } = setUp();
+    await session.chooseBackup();
+    expect(session.getState().transfer).toEqual({ busy: false, plan: null, text: null });
+  });
+
+  it('says why a file was refused', async () => {
+    const { backups, session } = setUp();
+    backups.chooseBackup.mockRejectedValue(new BackupError('Soubor není záloha Útratníku nebo je poškozený.'));
+    await session.chooseBackup();
+    expect(session.getState().transfer.text).toBe('Soubor není záloha Útratníku nebo je poškozený.');
+  });
+
+  it('says that nothing changed when the import failed', async () => {
+    const { app, backups, session } = setUp();
+    const backup = chosen();
+    backup.importIt.mockRejectedValue(new Error('disk full'));
+    backups.chooseBackup.mockResolvedValue(backup);
+    await session.chooseBackup();
+    await session.confirmImport();
+    expect(session.getState().transfer).toEqual({
+      busy: false,
+      plan: null,
+      text: 'Import se nepodařil. Data v aplikaci zůstala beze změny.',
+    });
+    expect(app.wake).not.toHaveBeenCalled();
+  });
+
+  it('shows the progress of the check and of the import', async () => {
+    const { backups, session } = setUp();
+    const backup = chosen();
+    backups.chooseBackup.mockImplementation(async (onProgress) => {
+      onProgress(1, 2);
+      expect(session.getState().transfer).toMatchObject({ busy: true, text: 'Kontroluji zálohu… 50 %' });
+      return backup;
+    });
+    backup.importIt.mockImplementation(async (onProgress) => {
+      onProgress(0, 0);
+      expect(session.getState().transfer).toMatchObject({ busy: true, text: 'Importuji…' });
+      return { added: 2, skipped: 1, paid: 0 };
+    });
+    await session.chooseBackup();
+    await session.confirmImport();
+    expect(session.getState().transfer.text).toBe('Import je hotový. Přidáno: 2. Přeskočeno, už v aplikaci: 1.');
+  });
+
+  it('cannot start an export while an import waits for the answer', async () => {
+    const { backups, session } = setUp();
+    backups.chooseBackup.mockResolvedValue(chosen());
+    await session.chooseBackup();
+    await session.exportBackup();
+    await session.chooseBackup();
+    expect(backups.exportBackup).not.toHaveBeenCalled();
+    expect(backups.chooseBackup).toHaveBeenCalledTimes(1);
   });
 });

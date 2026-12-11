@@ -180,7 +180,8 @@ const readHalere = (text: string | null): number | null => {
   return scaled === null ? null : toHalere(scaled);
 };
 
-const itemHalere = (item: TranscriptItem): number | null => {
+/** After the discounts of the line; null = unreadable. */
+export const itemHalere = (item: TranscriptItem): number | null => {
   let sum = 0n;
   for (const text of [item.cena, ...item.slevy.map((discount) => discount.castka)]) {
     const amount = readScaled(text);
@@ -231,6 +232,30 @@ const replaceItems = async (inside: Db, id: string, items: TranscriptItem[]): Pr
   }
 };
 
+/** What the receipt keeps of its transcript. */
+export const transcriptValues = (t: Transcript, v: ValidateResult): SqlValue[] => [
+  possibleDate(t, v),
+  t.cas,
+  t.obchod.nazev,
+  t.obchod.ico,
+  t.obchod.prodejna,
+  t.obchod.pokladna,
+  t.doklad,
+  t.mena,
+  readHalere(t.celkem),
+  documentDiscount(t),
+  JSON.stringify(t),
+  JSON.stringify(v),
+];
+
+const TRANSCRIPT_COLUMNS = [
+  'date', 'time', 'shop', 'company_id', 'store', 'cash_desk', 'document',
+  'currency', 'total_halere', 'document_discount_halere', 'transcript', 'findings',
+];
+
+/** Sets the columns from `transcriptValues`. */
+export const SET_TRANSCRIPT = `(${TRANSCRIPT_COLUMNS.join(', ')}) = (${TRANSCRIPT_COLUMNS.map(() => '?').join(', ')})`;
+
 /**
  * Throws `WrongStateError` unless the receipt is being processed (it may have been deleted meanwhile).
  * `v` must come from `validate` with the local date, like `takenAt`.
@@ -241,25 +266,9 @@ export const saveTranscript = (db: Db, id: string, t: Transcript, v: ValidateRes
     await changeOrThrow(
       inside,
       `UPDATE receipt SET status = ?, previous_status = NULL, attempts = 0, error = NULL,
-         date = ?, time = ?, shop = ?, company_id = ?, store = ?, cash_desk = ?, document = ?,
-         currency = ?, total_halere = ?, document_discount_halere = ?, transcript = ?, findings = ?
+         ${SET_TRANSCRIPT}
        WHERE id = ? AND status = 'processing' RETURNING id`,
-      [
-        status,
-        possibleDate(t, v),
-        t.cas,
-        t.obchod.nazev,
-        t.obchod.ico,
-        t.obchod.prodejna,
-        t.obchod.pokladna,
-        t.doklad,
-        t.mena,
-        readHalere(t.celkem),
-        documentDiscount(t),
-        JSON.stringify(t),
-        JSON.stringify(v),
-        id,
-      ],
+      [status, ...transcriptValues(t, v), id],
     );
     await replaceItems(inside, id, t.polozky);
     await recomputeDuplicates(inside);

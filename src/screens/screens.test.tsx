@@ -12,13 +12,15 @@ import { NewerDataError } from '../data/schema';
 import { openTestDb } from '../data/test-db';
 import type { Photographed } from '../queue/camera';
 import type { WakeReport } from '../queue/wake';
+import type { ImportPlan } from '../transfer/backup';
+import type { Progress } from '../transfer/transfer';
 import { DetailScreen } from './DetailScreen';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SessionContext } from './hooks';
 import { MonthScreen } from './MonthScreen';
 import { PhotoScreen } from './PhotoScreen';
 import { createSession } from './session';
-import type { Session } from './session';
+import type { ChosenBackup, Session } from './session';
 import { SettingsScreen } from './SettingsScreen';
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn() };
@@ -50,6 +52,10 @@ const app = {
   wake: jest.fn<Promise<WakeReport>, []>(),
   takePhoto: jest.fn<Promise<Photographed | null>, [string | null]>(),
   deletePhoto: jest.fn(async () => undefined),
+};
+const backups = {
+  exportBackup: jest.fn<Promise<number>, [Progress]>(),
+  chooseBackup: jest.fn<Promise<ChosenBackup | null>, [Progress]>(),
 };
 const keys = {
   load: jest.fn<Promise<string | null>, []>(),
@@ -84,6 +90,7 @@ beforeEach(async () => {
       },
     },
     keys,
+    backups,
   );
   session.start();
 });
@@ -676,8 +683,55 @@ describe('settings', () => {
     expect(texts()).toContain('Data v telefonu nejde načíst.');
   });
 
-  it('has no buttons for what does not exist yet', async () => {
+  it('has the key, then export and import', async () => {
     await show(<SettingsScreen />);
-    expect(buttons().map((node) => node.props.title)).toEqual(['Ověřit a uložit', 'Smazat klíč']);
+    expect(buttons().map((node) => node.props.title)).toEqual(['Ověřit a uložit', 'Smazat klíč', 'Exportovat', 'Importovat']);
+  });
+
+  it('disables export and import while one runs and shows its progress', async () => {
+    let finish: (receipts: number) => void = () => undefined;
+    backups.exportBackup.mockImplementation((onProgress) => {
+      onProgress(1, 2);
+      return new Promise((resolve) => (finish = resolve));
+    });
+    await show(<SettingsScreen />);
+    await press('Exportovat');
+    expect(button('Exportovat')?.props.disabled).toBe(true);
+    expect(button('Importovat')?.props.disabled).toBe(true);
+    expect(texts()).toContain('Připravuji zálohu… 50 %');
+    await act(async () => finish(4));
+    await settle();
+    expect(button('Importovat')?.props.disabled).toBe(false);
+    expect(texts()).toContain('Záloha je připravená. Účtenek v ní: 4.');
+  });
+
+  it('imports only after the user saw what will happen', async () => {
+    const importIt = jest.fn(async () => ({ added: 2, skipped: 1, paid: 1 }));
+    const plan = { receipts: 3, added: [{}, {}], skipped: 1, paid: 1 } as unknown as ImportPlan;
+    backups.chooseBackup.mockResolvedValue({ plan, importIt, discard: jest.fn() });
+    await show(<SettingsScreen />);
+    await press('Importovat');
+    expect(texts()).toContain(
+      'Účtenek v záloze: 3. Nových: 2. Už v aplikaci, zůstanou beze změny: 1. ' +
+        'Bez přepisu: 1, pošlou se k přepisu a každý přepis se platí z vašeho účtu.',
+    );
+    expect(button('Exportovat')?.props.disabled).toBe(true);
+    expect(importIt).not.toHaveBeenCalled();
+    await press('Importovat zálohu');
+    expect(importIt).toHaveBeenCalledTimes(1);
+    expect(texts()).toContain('Import je hotový. Přidáno: 2.');
+    expect(button('Importovat zálohu')).toBeUndefined();
+  });
+
+  it('lets the user cancel the import', async () => {
+    const discard = jest.fn();
+    const plan = { receipts: 1, added: [{}], skipped: 0, paid: 0 } as unknown as ImportPlan;
+    backups.chooseBackup.mockResolvedValue({ plan, importIt: jest.fn(), discard });
+    await show(<SettingsScreen />);
+    await press('Importovat');
+    expect(texts()).not.toContain('Bez přepisu');
+    await press('Zrušit');
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(button('Importovat zálohu')).toBeUndefined();
   });
 });

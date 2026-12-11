@@ -5,7 +5,10 @@ import { uuid } from 'expo-modules-core';
 import { createPhotos, shrunkSize } from './photos';
 
 const directory = () => new Directory(Paths.document, 'photos');
-const photoFile = (name: string) => new File(directory(), name);
+
+export const photoFile = (name: string) => new File(directory(), name);
+
+export const createPhotoDirectory = () => directory().create({ intermediates: true, idempotent: true });
 
 /** Loading already turns the photo by its EXIF orientation; the result has no EXIF. */
 const shrink = async (name: string): Promise<string | null> => {
@@ -30,7 +33,7 @@ export const { storePhoto, shrinkPhoto, readPhoto, deletePhoto } = createPhotos(
   newId: () => uuid.v4(),
   shrink,
   save: async (uri, name) => {
-    directory().create({ intermediates: true, idempotent: true });
+    createPhotoDirectory();
     await new File(uri).copy(photoFile(name));
   },
   readBytes: (name) => photoFile(name).bytes(),

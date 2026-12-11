@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useSession, useSessionState } from './hooks';
+import type { ImportPlan } from '../transfer/backup';
 import type { KeyResult, SessionState } from './session';
 import { colors, fonts, sizes } from './theme';
 import { Button, confirmDeletion, MessageBar, Section } from './ui';
@@ -90,6 +91,41 @@ const KeySection = () => {
   );
 };
 
+const planText = ({ receipts, added, skipped, paid }: ImportPlan): string =>
+  [
+    `Účtenek v záloze: ${receipts}. Nových: ${added.length}. Už v aplikaci, zůstanou beze změny: ${skipped}.`,
+    ...(paid > 0 ? [`Bez přepisu: ${paid}, pošlou se k přepisu a každý přepis se platí z vašeho účtu.`] : []),
+  ].join(' ');
+
+const TransferSection = () => {
+  const { exportBackup, chooseBackup, confirmImport, cancelImport } = useSession();
+  const { busy, text, plan } = useSessionState().transfer;
+  const locked = busy || plan !== null;
+  return (
+    <Section title="Záloha a přenos">
+      <Text style={styles.muted}>
+        Záloha obsahuje účtenky a jejich fotky, ne API klíč. Import přidá jen účtenky, které v aplikaci ještě nejsou.
+      </Text>
+      <Button title="Exportovat" disabled={locked} onPress={() => void exportBackup()} />
+      <Button title="Importovat" disabled={locked} onPress={() => void chooseBackup()} />
+      {text ? (
+        <Text style={styles.body} accessibilityLiveRegion="polite">
+          {text}
+        </Text>
+      ) : null}
+      {plan ? (
+        <>
+          <Text style={styles.body} accessibilityLiveRegion="polite">
+            {planText(plan)}
+          </Text>
+          <Button title="Importovat zálohu" kind="primary" onPress={() => void confirmImport()} />
+          <Button title="Zrušit" onPress={cancelImport} />
+        </>
+      ) : null}
+    </Section>
+  );
+};
+
 export const SettingsScreen = () => {
   const { bottom } = useSafeAreaInsets();
   return (
@@ -101,6 +137,7 @@ export const SettingsScreen = () => {
         keyboardShouldPersistTaps="handled"
       >
         <KeySection />
+        <TransferSection />
       </ScrollView>
     </>
   );

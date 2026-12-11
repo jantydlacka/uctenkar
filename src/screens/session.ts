@@ -1,5 +1,8 @@
 import { confirmReview, deleteReceipt, finishDraft, notDuplicate, requestRetry } from '../data/receipts';
 import type { openApp } from '../queue/app';
+import { BackupError } from '../transfer/backup';
+import type { ImportPlan } from '../transfer/backup';
+import type { ImportResult, Progress } from '../transfer/transfer';
 import { errorText } from './errorText';
 import { NO_MESSAGES } from './messages';
 import type { Messages, MessageSource } from './messages';
@@ -12,6 +15,20 @@ export type Keys = {
   remove: () => Promise<void>;
   /** Never throws. */
   check: (key: string) => Promise<'ok' | 'invalid' | 'offline'>;
+};
+
+/** A file the user chose and that was checked; until imported or discarded it stays open. */
+export type ChosenBackup = {
+  plan: ImportPlan;
+  importIt: (onProgress: Progress) => Promise<ImportResult>;
+  discard: () => void;
+};
+
+export type Backups = {
+  /** Writes a backup and offers it to be shared or saved; returns the number of receipts in it. */
+  exportBackup: (onProgress: Progress) => Promise<number>;
+  /** Null when the user chose no file. */
+  chooseBackup: (onProgress: Progress) => Promise<ChosenBackup | null>;
 };
 
 export type KeyResult =
@@ -40,6 +57,8 @@ export type SessionState = {
   revision: number;
   /** The revision after the last action; until it is shown, the buttons show what was before. */
   actionRevision: number;
+  /** `text` is the progress while busy, then the result; `plan` waits for the user to confirm. */
+  transfer: { busy: boolean; text: string | null; plan: ImportPlan | null };
 };
 
 export type Session = ReturnType<typeof createSession>;
@@ -51,11 +70,28 @@ const RESCUED =
   'Našla se dřívější fotka, která se nestihla uložit. Je teď u rozfocené účtenky, zkontrolujte ji. ' +
   'Fotoaparát se proto neotevřel, vyfoťte prosím znovu.';
 
+const EXPORT_FAILED = 'Zálohu se nepodařilo vytvořit.';
+const IMPORT_FAILED = 'Import se nepodařil. Data v aplikaci zůstala beze změny.';
+const NOTHING_NEW = 'Všechny účtenky ze zálohy už v aplikaci jsou. Nic se nepřidalo.';
+
+const progressText = (doing: string, done: number, total: number): string =>
+  total > 0 ? `${doing}… ${Math.floor((done * 100) / total)} %` : `${doing}…`;
+
+const importedText = ({ added, skipped, paid }: ImportResult): string =>
+  [
+    `Import je hotový. Přidáno: ${added}.`,
+    `Přeskočeno, už v aplikaci: ${skipped}.`,
+    ...(paid > 0 ? [`Pošle se k placenému přepisu: ${paid}.`] : []),
+  ].join(' ');
+
+const transferError = (error: unknown, fallback: string): string =>
+  error instanceof BackupError ? error.message : fallback;
+
 /** How long the camera may stay silent after the return to the app. */
 const CAMERA_PATIENCE_MS = 5000;
 
 /** Outlives every screen, so that nothing it has to say gets lost with one. */
-export const createSession = (app: App, keys: Keys) => {
+export const createSession = (app: App, keys: Keys, backups: Backups) => {
   const { db, photoUri } = app;
   let state: SessionState = {
     running: false,
@@ -67,7 +103,9 @@ export const createSession = (app: App, keys: Keys) => {
     keyResult: null,
     revision: 0,
     actionRevision: 0,
+    transfer: { busy: false, text: null, plan: null },
   };
+  let chosen: ChosenBackup | null = null;
   let launch: object | null = null;
   let cameraTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
@@ -192,6 +230,65 @@ export const createSession = (app: App, keys: Keys) => {
     if (state.keyResult !== null && state.keyResult !== 'checking') update({ keyResult: null });
   };
 
+  const setTransfer = (transfer: Partial<SessionState['transfer']>): void =>
+    update({ transfer: { ...state.transfer, ...transfer } });
+
+  const isTransferring = () => state.transfer.busy || chosen !== null;
+
+  const showing = (doing: string): Progress => (done, total) => setTransfer({ text: progressText(doing, done, total) });
+
+  const exportBackup = async (): Promise<void> => {
+    if (isTransferring()) return;
+    setTransfer({ busy: true, text: progressText('Připravuji zálohu', 0, 0) });
+    try {
+      const receipts = await backups.exportBackup(showing('Připravuji zálohu'));
+      setTransfer({ busy: false, text: `Záloha je připravená. Účtenek v ní: ${receipts}.` });
+    } catch (error) {
+      setTransfer({ busy: false, text: transferError(error, EXPORT_FAILED) });
+    }
+  };
+
+  /** Checks the chosen file and asks to confirm its plan; with nothing new it does not ask. */
+  const chooseBackup = async (): Promise<void> => {
+    if (isTransferring()) return;
+    setTransfer({ busy: true, text: null });
+    try {
+      const backup = await backups.chooseBackup(showing('Kontroluji zálohu'));
+      if (backup?.plan.added.length === 0) {
+        backup.discard();
+        setTransfer({ busy: false, text: NOTHING_NEW });
+        return;
+      }
+      chosen = backup;
+      setTransfer({ busy: false, text: null, plan: backup?.plan ?? null });
+    } catch (error) {
+      setTransfer({ busy: false, text: transferError(error, IMPORT_FAILED) });
+    }
+  };
+
+  const confirmImport = async (): Promise<void> => {
+    const backup = chosen;
+    if (backup === null || state.transfer.busy) return;
+    setTransfer({ busy: true, plan: null, text: progressText('Importuji', 0, 0) });
+    try {
+      const result = await backup.importIt(showing('Importuji'));
+      setTransfer({ text: importedText(result) });
+      update(dataChanged());
+      void wake();
+    } catch (error) {
+      setTransfer({ text: transferError(error, IMPORT_FAILED) });
+    }
+    chosen = null;
+    setTransfer({ busy: false });
+  };
+
+  const cancelImport = (): void => {
+    if (chosen === null || state.transfer.busy) return;
+    chosen.discard();
+    chosen = null;
+    setTransfer({ plan: null, text: null });
+  };
+
   const start = (): void => {
     app.subscribe(({ running, message }) =>
       update({ running, ...withMessage('queue', message), ...dataChanged() }),
@@ -212,6 +309,10 @@ export const createSession = (app: App, keys: Keys) => {
     saveUnverifiedKey,
     removeKey,
     forgetKeyResult,
+    exportBackup,
+    chooseBackup,
+    confirmImport,
+    cancelImport,
     getState: () => state,
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
