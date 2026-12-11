@@ -33,7 +33,7 @@ const startApp = (disk = newDisk(), inDb = db) => {
     db: inDb,
     launch: jest.fn(async () => photo('camera.jpg')),
     listCameraFiles: jest.fn(async (): Promise<CameraFile[]> => [...disk.cache.values()]),
-    readCameraFile: async (uri: string) => disk.cache.get(uri)?.bytes ?? new Uint8Array(),
+    readCameraFile: jest.fn(async (uri: string) => disk.cache.get(uri)?.bytes ?? new Uint8Array()),
     removeCameraFile: jest.fn(async (uri: string) => {
       disk.cache.delete(uri);
     }),
@@ -295,11 +295,76 @@ describe('rescuePhoto after the app was killed', () => {
   it('a failed rescue keeps the marker for the next one', async () => {
     const { camera, deps, disk } = await killBehindCamera();
     addFile(disk, 'temp.jpeg', TIME + 5000);
-    deps.storePhoto.mockRejectedValueOnce(new Error('disk full'));
+    deps.storePhoto.mockRejectedValueOnce(new Error('disk full')).mockRejectedValueOnce(new Error('disk full'));
+    await expect(camera.rescuePhoto()).rejects.toThrow('disk full');
     await expect(camera.rescuePhoto()).rejects.toThrow('disk full');
     expect(disk.marker).not.toBeNull();
     expect(await camera.rescuePhoto()).toBeNull();
     expect(await drafts()).toEqual([['new1', '1-temp.jpeg']]);
+  });
+
+  it('that keeps failing gives up on the third try, says the photo is lost, and the camera opens again', async () => {
+    const { camera, deps, disk } = await killBehindCamera();
+    addFile(disk, 'temp.jpeg', TIME + 5000);
+    deps.storePhoto.mockRejectedValue(new Error('disk full'));
+    await expect(camera.rescuePhoto()).rejects.toThrow('disk full');
+    await expect(camera.takePhoto(null)).rejects.toThrow('disk full');
+    expect(await camera.rescuePhoto()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
+    expect(disk.marker).toBeNull();
+    expect(deps.launch).not.toHaveBeenCalled();
+    deps.storePhoto.mockImplementation(async (uri: string) => `kept-${uri}`);
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
+    expect(deps.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts its failures across restarts of the app', async () => {
+    const first = await killBehindCamera();
+    addFile(first.disk, 'temp.jpeg', TIME + 5000);
+    first.deps.storePhoto.mockRejectedValue(new Error('disk full'));
+    await expect(first.camera.rescuePhoto()).rejects.toThrow('disk full');
+    const second = startApp(first.disk);
+    second.deps.storePhoto.mockRejectedValue(new Error('disk full'));
+    await expect(second.camera.rescuePhoto()).rejects.toThrow('disk full');
+    const third = startApp(first.disk);
+    third.deps.storePhoto.mockRejectedValue(new Error('disk full'));
+    await expect(third.camera.takePhoto(null)).rejects.toThrow('Poslední fotka se neuložila.');
+    expect(first.disk.marker).toBeNull();
+    third.deps.launch.mockResolvedValueOnce(CANCELED);
+    expect(await third.camera.takePhoto(null)).toBeNull();
+    expect(third.deps.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a file that cannot be read and takes the next one', async () => {
+    const { camera, deps, disk } = await killBehindCamera();
+    addFile(disk, 'whole.jpeg', TIME + 4000);
+    addFile(disk, 'unreadable.jpeg', TIME + 6000);
+    deps.readCameraFile.mockImplementation(async (uri: string) => {
+      if (uri === 'unreadable.jpeg') throw new Error('permission denied');
+      return disk.cache.get(uri)?.bytes ?? new Uint8Array();
+    });
+    expect(await camera.rescuePhoto()).toBeNull();
+    expect(disk.stored).toEqual(['whole.jpeg']);
+  });
+
+  it('with only a file that cannot be read says the photo is lost, and the camera opens again', async () => {
+    const { camera, deps, disk } = await killBehindCamera();
+    addFile(disk, 'unreadable.jpeg', TIME + 5000);
+    deps.readCameraFile.mockRejectedValue(new Error('permission denied'));
+    await expect(camera.takePhoto(null)).rejects.toThrow('Poslední fotka se neuložila.');
+    expect(disk.marker).toBeNull();
+    expect(disk.stored).toEqual([]);
+    expect(await camera.takePhoto(null)).toEqual(fresh('new1'));
+    expect(deps.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('when the files of the camera cannot be listed tries again, then gives up', async () => {
+    const { camera, deps, disk } = await killBehindCamera();
+    deps.listCameraFiles.mockRejectedValue(new Error('unreadable cache'));
+    await expect(camera.rescuePhoto()).rejects.toThrow('unreadable cache');
+    await expect(camera.rescuePhoto()).rejects.toThrow('unreadable cache');
+    expect(disk.marker).not.toBeNull();
+    expect(await camera.rescuePhoto()).toBe('Poslední fotka se neuložila. Vyfoťte ji prosím znovu.');
+    expect(disk.marker).toBeNull();
   });
 
   it('does nothing without a marker', async () => {

@@ -10,11 +10,12 @@ const parseMarker = (text: string): CameraMarker | null => {
   try {
     const json: unknown = JSON.parse(text);
     if (!isObject(json) || typeof json.time !== 'number') return null;
-    const { time, draftId, knownFiles } = json;
+    const { time, draftId, knownFiles, failures } = json;
     return {
       time,
       draftId: typeof draftId === 'string' ? draftId : null,
       knownFiles: Array.isArray(knownFiles) ? knownFiles.filter((name) => typeof name === 'string') : null,
+      failures: typeof failures === 'number' ? failures : 0,
     };
   } catch {
     return null;

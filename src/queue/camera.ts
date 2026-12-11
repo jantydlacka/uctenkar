@@ -12,6 +12,8 @@ export type CameraMarker = {
   draftId: string | null;
   /** Names of the camera's files from before; null when they could not be listed. */
   knownFiles: string[] | null;
+  /** Rescues that failed so far; absent means none. */
+  failures?: number;
 };
 
 /** `rescued`: the photo is one left from an earlier launch; the camera did not open. */
@@ -37,6 +39,9 @@ export type CameraDeps = {
   /** Milliseconds since 1970. */
   now: () => number;
 };
+
+// A photo that cannot be stored after this many rescues is given up, or the camera would stay blocked.
+const MAX_RESCUES = 3;
 
 const PHOTO_LOST = 'Poslední fotka se neuložila. Vyfoťte ji prosím znovu.';
 const CAMERA_STUCK = 'Fotoaparát neodpovídá. Zavřete aplikaci a znovu ji otevřete.';
@@ -83,17 +88,28 @@ export const createCamera = (deps: CameraDeps) => {
       .filter(({ size }) => size > 0)
       .filter(({ name, modified }) => (knownFiles ? !knownFiles.includes(name) : modified > time))
       .sort((a, b) => b.modified - a.modified);
-    for (const { uri } of files) {
-      if (endsLikeJpeg(await readCameraFile(uri))) return uri;
+    const readable: CameraFile[] = [];
+    for (const file of files) {
+      const bytes = await readCameraFile(file.uri).catch(() => null);
+      if (bytes === null) continue;
+      if (endsLikeJpeg(bytes)) return file.uri;
+      readable.push(file);
     }
-    const [largest] = files.sort((a, b) => b.size - a.size);
+    const [largest] = readable.sort((a, b) => b.size - a.size);
     return largest?.uri ?? null;
   };
 
-  /** Returns the draft with the photo, or null when there is no photo. */
+  /** Returns the draft with the photo, or null when there is no photo or it has been given up. */
   const rescue = async (opened: CameraMarker): Promise<string | null> => {
-    const uri = await findPhoto(opened);
-    return uri === null ? null : keep(opened, uri);
+    try {
+      const uri = await findPhoto(opened);
+      return uri === null ? null : await keep(opened, uri);
+    } catch (error) {
+      const failures = (opened.failures ?? 0) + 1;
+      if (failures >= MAX_RESCUES) return null;
+      await marker.save({ ...opened, failures }).catch(() => undefined);
+      throw error;
+    }
   };
 
   const prepareLaunch = async (draftId: string | null) => {
