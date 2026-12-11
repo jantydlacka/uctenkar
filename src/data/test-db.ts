@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 
 import { createDb } from './db';
 import type { Db, Queries } from './db';
+import { TODAY } from '../core/testReceipt';
 import { migrate } from './schema';
 
 // better-sqlite3 errors may come from the realm of another test file, where `toThrow` does not accept them.
@@ -44,6 +45,6 @@ export const openEmptyTestDb = (): Db => {
 
 export const openTestDb = async (): Promise<Db> => {
   const db = openEmptyTestDb();
-  await migrate(db);
+  await migrate(db, TODAY);
   return db;
 };

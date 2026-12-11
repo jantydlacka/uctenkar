@@ -1,6 +1,7 @@
 import { openDatabaseAsync } from 'expo-sqlite';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import { localDate } from '../core/localTime';
 import { once } from '../core/once';
 import { createDb } from './db';
 import type { Db, Queries } from './db';
@@ -27,7 +28,7 @@ const open = async (): Promise<Db> => {
       return result.value;
     },
   });
-  await migrate(db);
+  await migrate(db, localDate(new Date()));
   return db;
 };
 

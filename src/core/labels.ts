@@ -87,9 +87,9 @@ const CHECK_LABELS: Record<string, string> = {
   platby: 'zaplacená částka',
   cena_radku: 'ceny některých položek',
   datum_mimo_rozsah: 'datum nákupu',
-  dph_po_sazbach: 'DPH',
-  dph_radek: 'DPH',
-  dph_sazba_chybi: 'DPH',
+  dph_po_sazbach: 'součty po sazbách DPH',
+  dph_radek: 'základ a DPH v rekapitulaci',
+  dph_sazba_chybi: 'sazby DPH u položek',
 };
 
 export const skippedLabel = (checks: string[]): string | null => {

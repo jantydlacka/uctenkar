@@ -310,11 +310,52 @@ describe('validate: missing and unreadable data', () => {
     expect(result.skipped).toEqual(['platby']);
   });
 
-  it('an item without quantity or unit price skips only its line check', () => {
-    const t = makeReceipt({ polozky: [makeItem({ cena_za_jednotku: null })] });
+  it.each([
+    ['unit price', { cena_za_jednotku: null }],
+    ['quantity', { mnozstvi: null }],
+  ])('an item without its %s skips only its line check', (_, patch) => {
+    const t = makeReceipt({ polozky: [makeItem(patch)] });
     const result = validate(t, TODAY);
     expect(result.findings).toEqual([]);
     expect(result.skipped).toEqual(['cena_radku']);
+  });
+
+  it('an item with neither quantity nor unit price has no line check to skip', () => {
+    const t = makeReceipt({ polozky: [makeItem({ mnozstvi: null, cena_za_jednotku: null })] });
+    expect(validate(t, TODAY)).toEqual({ findings: [], skipped: [] });
+  });
+
+  it('an unreadable quantity without a unit price still skips the line check', () => {
+    const t = makeReceipt({ polozky: [makeItem({ mnozstvi: '?', cena_za_jednotku: null })] });
+    expect(validate(t, TODAY).skipped).toEqual(['cena_radku']);
+  });
+
+  it('a receipt with lines without quantity and a recap without bases skips only the VAT rows', () => {
+    const t = makeReceipt({
+      celkem: '243.90',
+      zaokrouhleni: null,
+      k_uhrade: '243.90',
+      polozky: [
+        makeItem({ poradi: 1, nazev: 'SAMPLE JUICE', mnozstvi: '10', cena_za_jednotku: '19.90', cena: '199.00',
+          slevy: [{ nazev: 'MULTIPACK', castka: '-50.00' }], dph_sazba: 21, ean: null }),
+        makeItem({ poradi: 2, nazev: 'SAMPLE BOTTLE DEPOSIT', typ: 'zaloha', mnozstvi: '10', cena_za_jednotku: '3.00',
+          cena: '30.00', dph_sazba: 0, ean: null, kategorie: 'obaly/zaloha' }),
+        makeItem({ poradi: 3, nazev: 'SAMPLE CRATE DEPOSIT', typ: 'zaloha', mnozstvi: null, cena_za_jednotku: null,
+          cena: '50.00', dph_sazba: 0, ean: null, kategorie: 'obaly/zaloha' }),
+        makeItem({ poradi: 4, nazev: 'SAMPLE ROLLS', mnozstvi: null, cena_za_jednotku: null, cena: '14.90',
+          dph_sazba: 12, ean: null }),
+      ],
+      platby: [
+        { typ: 'karta', castka: '163.90', vraceno: null },
+        { typ: 'vykup_lahvi', castka: '80.00', vraceno: null },
+      ],
+      dph_rekapitulace: [
+        { sazba: 0, zaklad: null, dph: '0.00', celkem: '80.00' },
+        { sazba: 12, zaklad: null, dph: '1.60', celkem: '14.90' },
+        { sazba: 21, zaklad: null, dph: '25.86', celkem: '149.00' },
+      ],
+    });
+    expect(validate(t, TODAY)).toEqual({ findings: [], skipped: ['dph_radek'] });
   });
 });
 

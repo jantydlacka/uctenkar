@@ -7,6 +7,7 @@ import type { ItemAmount, Overview, ReceiptRow } from '../core/overview';
 import { afterFailure, isCountable, isCounted, statusOf } from '../core/status';
 import type { FailureKind, Status } from '../core/status';
 import type { ItemType, Transcript, TranscriptItem } from '../core/transcript';
+import { validate } from '../core/validate';
 import type { Finding, ValidateResult } from '../core/validate';
 import type { Db, SqlValue } from './db';
 
@@ -270,6 +271,22 @@ export const saveTranscript = (db: Db, id: string, t: Transcript, v: ValidateRes
     await recomputeDuplicates(inside);
     return status;
   });
+
+/** Only what was found and skipped changes; a transcript that cannot be read is left as it is. */
+export const revalidateStored = async (db: Db, today: string): Promise<void> => {
+  const rows = await db.all<{ id: string; transcript: string }>(
+    'SELECT id, transcript FROM receipt WHERE transcript IS NOT NULL',
+  );
+  for (const { id, transcript } of rows) {
+    let parsed: Transcript;
+    try {
+      parsed = JSON.parse(transcript) as Transcript;
+    } catch {
+      continue;
+    }
+    await db.run('UPDATE receipt SET findings = ? WHERE id = ?', [JSON.stringify(validate(parsed, today)), id]);
+  }
+};
 
 /** The old transcript stays and counts until a new one replaces it. */
 export const requestRetry = (db: Db, id: string): Promise<void> =>

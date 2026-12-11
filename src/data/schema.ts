@@ -1,4 +1,5 @@
 import type { Db } from './db';
+import { revalidateStored } from './receipts';
 
 export const SCHEMA_VERSION = 3;
 
@@ -50,10 +51,24 @@ const VERSION_1 = [
 // Photo files an import is about to write; a name stays until the file is in a receipt or deleted.
 const VERSION_2 = [`CREATE TABLE import_file (file TEXT NOT NULL PRIMARY KEY)`];
 
-// `ostatni` is a fallback; an older version remembered it for item names, which kept them there for good.
-const VERSION_3 = [`DELETE FROM category_map WHERE category = 'ostatni'`];
+type Step = (db: Db, today: string) => Promise<void>;
 
-const STEPS = [VERSION_1, VERSION_2, VERSION_3];
+const statements =
+  (list: string[]): Step =>
+  async (db) => {
+    for (const statement of list) await db.run(statement);
+  };
+
+const STEPS: Step[] = [
+  statements(VERSION_1),
+  statements(VERSION_2),
+  async (db, today) => {
+    // `ostatni` is a fallback; an older version remembered it for item names, which kept them there for good.
+    await db.run(`DELETE FROM category_map WHERE category = 'ostatni'`);
+    // The checks changed; what a transcript was checked with is stored, so check it again. Free: nothing is sent.
+    await revalidateStored(db, today);
+  },
+];
 
 /** Its message is meant for the user. */
 export class NewerDataError extends Error {
@@ -62,13 +77,12 @@ export class NewerDataError extends Error {
   }
 }
 
-export const migrate = (db: Db): Promise<void> =>
+/** `today` is the local date, for checking stored transcripts again. */
+export const migrate = (db: Db, today: string): Promise<void> =>
   db.tx(async (inside) => {
     const [{ user_version: version }] = await inside.all<{ user_version: number }>('PRAGMA user_version');
     if (version > SCHEMA_VERSION) throw new NewerDataError();
     if (version === SCHEMA_VERSION) return;
-    for (const statements of STEPS.slice(version)) {
-      for (const statement of statements) await inside.run(statement);
-    }
+    for (const step of STEPS.slice(version)) await step(inside, today);
     await inside.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   });

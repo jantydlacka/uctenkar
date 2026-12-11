@@ -158,6 +158,8 @@ const checkPayments = ({ due, payments }: Parsed, report: Report) => {
 };
 
 const checkLinePrice = ({ name, quantity, unitPrice, price }: ParsedItem, report: Report) => {
+  // Most lines print neither; then there is nothing to check, rather than a check left out.
+  if (quantity === null && unitPrice === null) return;
   if (quantity == null || unitPrice == null || price == null) {
     report.skip('cena_radku');
     return;

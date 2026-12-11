@@ -100,10 +100,11 @@ describe('skippedLabel', () => {
     expect(skippedLabel([])).toBeNull();
   });
 
-  it('names the checks, those of VAT once', () => {
+  it('names the checks, each check of VAT on its own', () => {
     expect(skippedLabel(['soucet_polozek', 'dph_po_sazbach', 'dph_radek', 'platby'])).toBe(
-      'Nekontrolováno: součet položek, DPH, zaplacená částka.',
+      'Nekontrolováno: součet položek, součty po sazbách DPH, základ a DPH v rekapitulaci, zaplacená částka.',
     );
+    expect(skippedLabel(['dph_sazba_chybi'])).toBe('Nekontrolováno: sazby DPH u položek.');
   });
 
   it('does not show the internal name of a check it does not know', () => {
