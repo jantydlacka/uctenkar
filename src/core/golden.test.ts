@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 
 import { CATEGORIES } from './categories';
+import { parseDecimal } from './money';
 import { fromModel } from './transcript';
+import type { TranscriptItem } from './transcript';
 import { validate } from './validate';
 
 // Archive records and the findings of the original Python validator, produced outside the repo.
@@ -28,14 +30,26 @@ const toModelAnswer = ({ uctenka, odvozene }: ArchiveRecord) => ({
   })),
 });
 
+// Deliberate deviations from the Python validator.
+const APP_ONLY_CATEGORIES = ['obleceni-obuv'];
+
+// Python skips the line check of an item that prints neither quantity nor unit price; the app finds
+// nothing to check there. The app skips it only for a line with some of the three missing or unreadable.
+const lineCheckSkipped = ({ mnozstvi, cena_za_jednotku, cena }: TranscriptItem): boolean =>
+  !(mnozstvi === null && cena_za_jednotku === null) &&
+  [mnozstvi, cena_za_jednotku, cena].some((text) => text === null || parseDecimal(text) === null);
+
+const expectedSkipped = (python: string[], items: TranscriptItem[]): string[] =>
+  items.some(lineCheckSkipped) ? python : python.filter((check) => check !== 'cena_radku');
+
 if (!goldenPath) {
   it.skip('needs UCTENKY_GOLDEN', () => undefined);
 } else {
   describe('against the Python validator', () => {
     const golden: Golden = JSON.parse(readFileSync(goldenPath, 'utf8'));
 
-    it('has the same category list', () => {
-      expect(CATEGORIES).toEqual(golden.categories);
+    it('has the same category list, and its own additions', () => {
+      expect(CATEGORIES.filter((category) => !APP_ONLY_CATEGORIES.includes(category))).toEqual(golden.categories);
     });
 
     it('covers every receipt with every variant', () => {
@@ -57,7 +71,7 @@ if (!goldenPath) {
         expect(result.findings.map(({ check, severity }) => ({ check, severity }))).toEqual(
           expected.findings,
         );
-        expect([...result.skipped].sort()).toEqual([...expected.skipped].sort());
+        expect([...result.skipped].sort()).toEqual(expectedSkipped(expected.skipped, transcript.polozky).sort());
       },
     );
   });
