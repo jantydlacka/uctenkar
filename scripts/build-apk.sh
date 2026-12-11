@@ -19,7 +19,9 @@ fi
 cd "$(dirname "$0")/.."
 : "${ANDROID_HOME:?build-apk: ANDROID_HOME is not set (source the Android environment first)}"
 
-apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+rm -f dist/app.apk dist/app.apk.idsig
+
+apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
 if [ -z "$apksigner" ]; then
   echo "build-apk: apksigner not found under $ANDROID_HOME/build-tools" >&2
   exit 1
@@ -29,7 +31,6 @@ npx expo prebuild --platform android --clean
 (cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a)
 
 mkdir -p dist
-rm -f dist/app.apk dist/app.apk.idsig
 # The generated Gradle project signs release with the debug key, so re-sign the result.
 "$apksigner" sign --ks "$APP_KEYSTORE" --ks-key-alias "$APP_KEY_ALIAS" \
   --ks-pass env:APP_KEYSTORE_PASSWORD \
