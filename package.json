@@ -6,7 +6,7 @@
   "scripts": {
     "start": "expo start",
     "lint": "expo lint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.golden.json",
     "test": "jest",
     "qa": "npm run typecheck && npm run lint && npm test",
     "apk": "bash scripts/build-apk.sh"
@@ -29,6 +29,7 @@
   "devDependencies": {
     "@react-native/jest-preset": "~0.86.3",
     "@types/jest": "^29.5.14",
+    "@types/node": "^20.19.43",
     "@types/react": "~19.2.2",
     "eslint": "^9",
     "eslint-config-expo": "~57.0.2",
