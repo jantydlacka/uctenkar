@@ -12,7 +12,7 @@ import { createTransfer } from './transfer';
 import type { ZipSource } from './zip';
 
 const ZIP_TYPES = ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'];
-const EXPORT_PREFIX = 'utratnik-zaloha-';
+const EXPORT_PREFIX = 'uctenkar-zaloha-';
 
 const sourceOf = (handle: FileHandle): ZipSource => ({
   size: handle.size ?? 0,

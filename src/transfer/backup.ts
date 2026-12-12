@@ -44,7 +44,7 @@ export type Backup = {
 /** Its message is meant for the user. */
 export class BackupError extends Error {}
 
-const NOT_BACKUP = 'Soubor není záloha Útratníku nebo je poškozený.';
+const NOT_BACKUP = 'Soubor není záloha Účtenkáře nebo je poškozený.';
 const TOO_BIG = 'Záloha je příliš velká.';
 const NEWER = 'Záloha je z novější verze aplikace. Aktualizujte aplikaci.';
 

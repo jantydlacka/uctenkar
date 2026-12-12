@@ -641,9 +641,9 @@ describe('backup', () => {
 
   it('says why a file was refused', async () => {
     const { backups, session } = setUp();
-    backups.chooseBackup.mockRejectedValue(new BackupError('Soubor není záloha Útratníku nebo je poškozený.'));
+    backups.chooseBackup.mockRejectedValue(new BackupError('Soubor není záloha Účtenkáře nebo je poškozený.'));
     await session.chooseBackup();
-    expect(session.getState().transfer.text).toBe('Soubor není záloha Útratníku nebo je poškozený.');
+    expect(session.getState().transfer.text).toBe('Soubor není záloha Účtenkáře nebo je poškozený.');
   });
 
   it('says that nothing changed when the import failed', async () => {

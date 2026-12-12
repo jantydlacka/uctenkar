@@ -1,14 +1,14 @@
 {
   "expo": {
-    "name": "Útratník",
-    "slug": "utratnik",
+    "name": "Účtenkář",
+    "slug": "uctenkar",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "scheme": "utratnik",
+    "scheme": "uctenkar",
     "android": {
-      "package": "cz.utratnik.app",
+      "package": "io.github.jantydlacka.uctenkar",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

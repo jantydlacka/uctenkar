@@ -428,7 +428,7 @@ describe('a backup that cannot be imported', () => {
     expect([...target.photos.files.keys()].sort()).toEqual(['mine-1.jpg', 'mine-2.jpg']);
   };
 
-  const refused = async (broken: Uint8Array, message = 'Soubor není záloha Útratníku nebo je poškozený.') => {
+  const refused = async (broken: Uint8Array, message = 'Soubor není záloha Účtenkáře nebo je poškozený.') => {
     await expect(target.transfer.inspectBackup(memorySource(broken))).rejects.toThrow(message);
     await expect(imported(target, broken)).rejects.toThrow(BackupError);
     expect(target.photos.writePhoto).not.toHaveBeenCalled();
@@ -528,7 +528,7 @@ describe('a backup that cannot be imported', () => {
     });
     const { photos } = checkEntries(await readZipEntries(memorySource(changed), LIMITS.entries));
     await expect(target.transfer.importBackup(memorySource(changed), { ...inspected, photos })).rejects.toThrow(
-      'Soubor není záloha Útratníku nebo je poškozený.',
+      'Soubor není záloha Účtenkáře nebo je poškozený.',
     );
     await expectNothingChanged();
   });

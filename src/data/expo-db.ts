@@ -15,7 +15,7 @@ const toQueries = (sqlite: SQLiteDatabase): Queries => ({
 });
 
 const open = async (): Promise<Db> => {
-  const sqlite = await openDatabaseAsync('utratnik.db');
+  const sqlite = await openDatabaseAsync('uctenkar.db');
   const db = createDb({
     ...toQueries(sqlite),
     transaction: async <T>(fn: (inside: Queries) => Promise<T>) => {

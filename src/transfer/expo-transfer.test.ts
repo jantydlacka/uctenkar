@@ -81,8 +81,8 @@ beforeEach(async () => {
 
 describe('export on the phone', () => {
   it('deletes the backups it wrote before, and only those', async () => {
-    mockDisk.set('cache/utratnik-zaloha-2026-12-01.zip', strToU8('old'));
-    mockDisk.set('cache/utratnik-zaloha-2026-12-02.zip', strToU8('old'));
+    mockDisk.set('cache/uctenkar-zaloha-2026-12-01.zip', strToU8('old'));
+    mockDisk.set('cache/uctenkar-zaloha-2026-12-02.zip', strToU8('old'));
     mockDisk.set('cache/other.zip', strToU8('other'));
     await createBackups(db).exportBackup(ignore);
     const written = mockShare.mock.calls.map(([uri]) => uri);

@@ -25,7 +25,7 @@ const Content = () => {
           contentStyle: { backgroundColor: colors.background },
         }}
       >
-        <Stack.Screen name="index" options={{ title: 'Útratník', headerRight: () => <SettingsButton /> }} />
+        <Stack.Screen name="index" options={{ title: 'Účtenkář', headerRight: () => <SettingsButton /> }} />
         <Stack.Screen name="receipt/[id]" options={{ title: 'Účtenka' }} />
         <Stack.Screen name="photo" options={{ title: 'Fotka' }} />
         <Stack.Screen name="settings" options={{ title: 'Nastavení' }} />

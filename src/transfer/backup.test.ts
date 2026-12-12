@@ -25,7 +25,7 @@ const backup = (patch: Partial<Backup> = {}): Backup => ({
 
 const parse = (value: unknown) => parseBackup(JSON.stringify(value));
 
-const NOT_BACKUP = 'Soubor není záloha Útratníku nebo je poškozený.';
+const NOT_BACKUP = 'Soubor není záloha Účtenkáře nebo je poškozený.';
 
 describe('parseBackup', () => {
   it('takes a backup as it was written', () => {
