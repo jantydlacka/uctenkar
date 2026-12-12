@@ -1,9 +1,10 @@
 # Účtenkář
 
 A personal Android app for tracking what you spend. Take a photo of a paper receipt,
-Claude transcribes it item by item, and the app sorts the items into categories and
-shows monthly totals. The data stays on the phone; what leaves it is the receipt
-photo, sent to the Claude API for transcription.
+Claude transcribes it item by item and assigns each item a category, and the app
+shows monthly totals. An item keeps the category it got the first time, so repeated
+purchases land in the same place. The data stays on the phone; what leaves it is
+the receipt photo, sent to the Claude API for transcription.
 
 The app is in Czech and is built for Czech receipts (CZK, Czech VAT rates).
 
@@ -41,7 +42,8 @@ export APP_KEY_ALIAS=...
 npm run apk
 ```
 
-The script never creates a signing key; make your own with `keytool` and keep it safe —
+The script runs `expo prebuild --clean`, which regenerates the `android/` folder.
+It never creates a signing key; make your own with `keytool` and keep it safe —
 an update can only be installed over an app signed with the same key.
 
 Built with Expo SDK 57, React Native, expo-router and expo-sqlite.
